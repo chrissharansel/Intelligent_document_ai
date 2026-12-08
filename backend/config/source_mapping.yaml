@@ -1,0 +1,69 @@
+# -----------------------------------------------------------------------------
+# How to read documents from the READ-ONLY source database.
+#
+# Each profile maps the application's document fields to SQL expressions in the
+# source schema. Only SELECT statements are ever built from these values.
+# `{schema}` is replaced by SOURCE_DB_SCHEMA (validated as a plain identifier).
+#
+# Required columns: source_document_id, document_name, blob
+# Optional columns may be omitted or set to null.
+# Choose a profile with `active_profile` or SOURCE_MAPPING_PROFILE.
+# -----------------------------------------------------------------------------
+active_profile: pms_reusable_components
+
+profiles:
+
+  # PMS reusable-component repository: one document per attachment row in
+  # DOY_PMS_REUSABLE_COMP_DET, described by its DOY_PMS_REUSABLE_COMPONENTS header.
+  pms_reusable_components:
+    from: >-
+      {schema}.DOY_PMS_REUSABLE_COMP_DET d
+      JOIN {schema}.DOY_PMS_REUSABLE_COMPONENTS h ON h.COMPONENT_ID = d.COMPONENT_ID
+    where: d.UPLOAD_DOCUMENT IS NOT NULL AND d.COMPONENT_DETAIL_ID IS NOT NULL
+    columns:
+      source_document_id: d.COMPONENT_DETAIL_ID
+      document_name: d.FILE_NAME
+      document_title: h.NAME
+      document_description: h.DESCRIPTION
+      document_type: h.TYPE
+      file_extension: null              # derived from document_name
+      mime_type: d.MIME_TYPE
+      file_size: d.DOC_SIZE
+      source_location: null
+      uploaded_date: d.CREATED_DATE
+      last_modified_date: NVL(d.UPDATED_DATE, d.CREATED_DATE)
+      department: h.MODULE
+      category: h.CATEGORY
+      version: null
+      blob: d.UPLOAD_DOCUMENT
+    # extra attributes copied into DOCUMENTS.metadata
+    extra_columns:
+      component_id: d.COMPONENT_ID
+      attachment_type: d.ATTACHMENT_TYPE
+      keywords: h.KEYWORDS
+      complexity: h.COMPLEXITY
+      component_status: h.STATUS
+      benefit: h.BENEFIT
+      project_id: h.PROJECT_ID
+
+  # Generic single-table repository. Adjust table/column names to your schema.
+  generic:
+    from: "{schema}.DOCUMENT_REPOSITORY r"
+    where: r.DOCUMENT_BLOB IS NOT NULL
+    columns:
+      source_document_id: r.DOCUMENT_ID
+      document_name: r.DOCUMENT_NAME
+      document_title: r.DOCUMENT_TITLE
+      document_description: r.DOCUMENT_DESCRIPTION
+      document_type: r.DOCUMENT_TYPE
+      file_extension: r.FILE_EXTENSION
+      mime_type: r.MIME_TYPE
+      file_size: r.FILE_SIZE
+      source_location: r.FILE_LOCATION
+      uploaded_date: r.UPLOADED_DATE
+      last_modified_date: r.LAST_MODIFIED_DATE
+      department: r.DEPARTMENT
+      category: r.CATEGORY
+      version: r.VERSION_LABEL
+      blob: r.DOCUMENT_BLOB
+    extra_columns: {}

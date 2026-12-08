@@ -1,0 +1,6 @@
+-- Oracle DDL intentionally disabled.
+-- The Copilot must not create any application-specific Oracle tables or sequences.
+-- Copilot metadata, users, chat, terminology and logs are stored in one MongoDB collection.
+-- Document chunks and embeddings use only the existing UVS_DOCUMENTS, UVS_CHUNKS,
+-- UVS_EMBEDDINGS, UVS_DOC_SEQ and UVS_CHUNK_SEQ objects owned by Universal Vector Store.
+-- Do not run CREATE TABLE statements for the Copilot.
