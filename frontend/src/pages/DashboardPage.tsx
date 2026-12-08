@@ -18,13 +18,26 @@ function Stat({ label, value, icon, tone }: { label: string; value: ReactNode; i
   );
 }
 
+function Section<T>({ state, children }: {
+  state: { data: T | null; loading: boolean; error: string | null; reload: () => Promise<void> };
+  children: (data: T) => ReactNode;
+}) {
+  if (state.loading && !state.data) return <div className="h-24 animate-pulse rounded bg-slate-100" />;
+  if (state.error && !state.data) return <ErrorBox message={state.error} onRetry={() => void state.reload()} />;
+  return state.data ? <>{children(state.data)}</> : null;
+}
+
 export default function DashboardPage() {
-  const { data, loading, error, reload } = useAsync(api.dashboard, [], { pollMs: 15000 });
-  if (loading && !data) return <Spinner />;
-  if (error && !data) return <ErrorBox message={error} onRetry={() => void reload()} />;
+  // Four independent, cheap requests: each section appears as soon as its own data arrives,
+  // and a slow part (e.g. the source-DB count) no longer blocks the whole page.
+  const summary = useAsync(api.dashboardSummary, [], { pollMs: 15000 });
+  const activity = useAsync(api.dashboardActivity, [], { pollMs: 60000 });
+  const types = useAsync(api.dashboardTypes, [], { pollMs: 60000 });
+  const recent = useAsync(api.dashboardRecent, [], { pollMs: 30000 });
+  const data = summary.data;
+  if (summary.loading && !data) return <Spinner />;
+  if (summary.error && !data) return <ErrorBox message={summary.error} onRetry={() => void summary.reload()} />;
   if (!data) return null;
-  const maxSearch = Math.max(1, ...data.search_activity.map((d) => d.searches));
-  const maxType = Math.max(1, ...data.document_types.map((d) => d.count));
 
   return (
     <div>
@@ -59,12 +72,13 @@ export default function DashboardPage() {
 
       <div className="mt-6 grid gap-6 lg:grid-cols-3">
         <Card className="p-5 lg:col-span-2">
+          <Section state={activity}>{(a) => { const maxSearch = Math.max(1, ...a.search_activity.map((d) => d.searches)); return (<>
           <div className="mb-4 flex items-baseline justify-between">
             <h2 className="font-semibold text-slate-800">Search activity (14 days)</h2>
-            <span className="text-sm text-slate-500">{formatNumber(data.total_searches)} searches in total</span>
+            <span className="text-sm text-slate-500">{formatNumber(a.total_searches)} searches in total</span>
           </div>
           <div className="flex h-40 items-end gap-1.5">
-            {data.search_activity.map((d) => (
+            {a.search_activity.map((d) => (
               <div key={d.date} className="group flex flex-1 flex-col items-center gap-1">
                 <span className="text-[10px] text-slate-500 opacity-0 group-hover:opacity-100">{d.searches}</span>
                 <div className="w-full rounded-t bg-indigo-500/80" style={{ height: `${(d.searches / maxSearch) * 120 + 2}px` }}
@@ -73,6 +87,7 @@ export default function DashboardPage() {
               </div>
             ))}
           </div>
+          </>); }}</Section>
         </Card>
 
         <Card className="p-5">
@@ -87,8 +102,9 @@ export default function DashboardPage() {
 
         <Card className="p-5">
           <h2 className="mb-4 font-semibold text-slate-800">Document types</h2>
+          <Section state={types}>{(ty) => { const maxType = Math.max(1, ...ty.document_types.map((d) => d.count)); return (
           <div className="space-y-2.5">
-            {data.document_types.map((t) => (
+            {ty.document_types.map((t) => (
               <div key={t.file_extension}>
                 <div className="mb-1 flex justify-between text-xs text-slate-600">
                   <span className="uppercase">{t.file_extension}</span><span>{t.count}</span>
@@ -98,15 +114,17 @@ export default function DashboardPage() {
                 </div>
               </div>
             ))}
-            {!data.document_types.length && <p className="text-sm text-slate-500">No indexed documents yet.</p>}
+            {!ty.document_types.length && <p className="text-sm text-slate-500">No indexed documents yet.</p>}
           </div>
+          ); }}</Section>
         </Card>
 
         <Card className="p-5 lg:col-span-2">
           <h2 className="mb-3 font-semibold text-slate-800">Recently accessed documents</h2>
-          {!data.recent_documents.length && <p className="text-sm text-slate-500">No documents opened yet.</p>}
+          <Section state={recent}>{(rd) => (<>
+          {!rd.recent_documents.length && <p className="text-sm text-slate-500">No documents opened yet.</p>}
           <ul className="divide-y divide-slate-100">
-            {data.recent_documents.map((d) => (
+            {rd.recent_documents.map((d) => (
               <li key={d.document_id} className="flex items-center justify-between py-2 text-sm">
                 <Link to={`/viewer/${d.document_id}`} className="font-medium text-indigo-700 hover:underline">
                   {d.document_title || d.document_name}
@@ -115,6 +133,7 @@ export default function DashboardPage() {
               </li>
             ))}
           </ul>
+          </>)}</Section>
         </Card>
       </div>
     </div>

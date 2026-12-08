@@ -31,11 +31,15 @@ logging.basicConfig(
 )
 boot_log = logging.getLogger("app.bootstrap")
 
-if not ENV_FILE.exists():
-    raise RuntimeError(f"Backend environment file not found: {ENV_FILE}")
+# Test-only switch (set by backend/tests/conftest.py). Production never sets it, so Thick Mode
+# initialisation and the backend/.env requirement below are unchanged for the real server.
+SKIP_ORACLE_CLIENT_INIT = os.getenv("IDC_SKIP_ORACLE_CLIENT_INIT") == "1"
 
-load_dotenv(ENV_FILE, override=True)
-boot_log.info("[BOOT] Loaded backend environment from %s", ENV_FILE)
+if ENV_FILE.exists():
+    load_dotenv(ENV_FILE, override=True)
+    boot_log.info("[BOOT] Loaded backend environment from %s", ENV_FILE)
+elif not SKIP_ORACLE_CLIENT_INIT:
+    raise RuntimeError(f"Backend environment file not found: {ENV_FILE}")
 
 
 def initialize_oracle_client() -> None:
@@ -68,7 +72,10 @@ def initialize_oracle_client() -> None:
         raise
 
 
-initialize_oracle_client()
+if SKIP_ORACLE_CLIENT_INIT:
+    boot_log.warning("[ORACLE] IDC_SKIP_ORACLE_CLIENT_INIT=1: Thick Mode initialisation skipped (tests only)")
+else:
+    initialize_oracle_client()
 
 
 # ---------------------------------------------------------------------------
@@ -85,6 +92,7 @@ from app.core.config import Settings, get_settings
 from app.core.container import Container
 from app.core.exceptions import CopilotError
 from app.core.logging_config import configure_logging
+from app.core.perf import new_request_id
 
 log = logging.getLogger("app")
 
@@ -108,7 +116,7 @@ def create_app(
         log.info("[STARTUP] Intelligent Document Copilot starting")
         log.info("[STARTUP] Oracle mode: %s", "THIN" if oracledb.is_thin_mode() else "THICK")
 
-        if oracledb.is_thin_mode():
+        if oracledb.is_thin_mode() and not SKIP_ORACLE_CLIENT_INIT:
             raise RuntimeError(
                 "Oracle is running in Thin Mode. Check ORACLE_CLIENT_LIB_DIR in backend/.env."
             )
@@ -137,6 +145,13 @@ def create_app(
                     health.get("embeddings"),
                     health.get("models"),
                 )
+
+            # Embedding model + search index load in a background thread: the API is usable
+            # at once, and the first search no longer pays the 3-minute index build.
+            warm = getattr(app.state.container, "warm_up_background", None)
+            if callable(warm):
+                warm()
+                log.info("[STARTUP] Background warm-up started (embedding model, search index)")
 
             log.info(
                 "[STARTUP] Application ready in %.2fs",
@@ -176,21 +191,27 @@ def create_app(
     async def request_logging(request: Request, call_next):
         started = time.perf_counter()
         method = request.method
-        path = request.url.path
-        log.info("[HTTP] >>> %s %s", method, path)
+        path = request.url.path          # path only: query strings may carry search text
+        rid = new_request_id(request.headers.get("x-request-id"))
+        log.info("[HTTP] >>> rid=%s %s %s", rid, method, path)
         try:
             response = await call_next(request)
+            elapsed = time.perf_counter() - started
             log.info(
-                "[HTTP] <<< %s %s status=%d duration=%.2fs",
+                "[HTTP] <<< rid=%s %s %s status=%d duration=%.2fs",
+                rid,
                 method,
                 path,
                 response.status_code,
-                time.perf_counter() - started,
+                elapsed,
             )
+            response.headers["X-Request-ID"] = rid
+            response.headers["Server-Timing"] = f"app;dur={elapsed * 1000:.1f}"
             return response
         except Exception:
             log.exception(
-                "[HTTP] FAILED %s %s duration=%.2fs",
+                "[HTTP] FAILED rid=%s %s %s duration=%.2fs",
+                rid,
                 method,
                 path,
                 time.perf_counter() - started,
@@ -202,8 +223,9 @@ def create_app(
         allow_origins=settings.cors_origin_list,
         allow_credentials=False,
         allow_methods=["GET", "POST", "PUT", "DELETE"],
-        allow_headers=["Authorization", "Content-Type"],
-        expose_headers=["Content-Disposition", "X-Original-Size"],
+        allow_headers=["Authorization", "Content-Type", "Range", "X-Request-ID"],
+        expose_headers=["Content-Disposition", "X-Original-Size", "Accept-Ranges", "Content-Range",
+                        "Content-Length", "X-Request-ID", "Server-Timing"],
     )
 
     @app.exception_handler(CopilotError)
@@ -212,9 +234,11 @@ def create_app(
             log.error("[COPILOT-ERROR] %s: %s", type(exc).__name__, exc.message)
         else:
             log.warning("[COPILOT-ERROR] %s: %s", type(exc).__name__, exc.message)
+        retry_after = getattr(exc, "retry_after", None)     # IndexNotReadyError: index still warming up
         return JSONResponse(
             {"detail": exc.message, "error": type(exc).__name__},
             status_code=exc.status_code,
+            headers={"Retry-After": str(int(retry_after))} if retry_after else None,
         )
 
     @app.exception_handler(ValueError)

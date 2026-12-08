@@ -10,6 +10,7 @@ Shared fixtures.
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import sys
@@ -17,6 +18,9 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+
+# Tests use SQLite/fakes, so skip the Windows Oracle Instant Client (oci.dll) Thick Mode init.
+os.environ.setdefault("IDC_SKIP_ORACLE_CLIENT_INIT", "1")
 
 BACKEND = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND))
@@ -83,6 +87,11 @@ def make_settings(tmp: Path, source_path: Path, **overrides) -> Settings:
         gemini_api_key=None, gemini_model="gemini-3.8-flash", gemini_max_retries=2,
         bootstrap_admin_username="admin", bootstrap_admin_password="admin-password-1",
         chunk_size=400, chunk_overlap=60, ocr_enabled=True, search_min_score=0.05,
+        # Deterministic tests: no background warm-up, ingestion waits for its index refresh,
+        # and dashboard/facet caches do not hide just-ingested data.
+        search_index_warmup_on_startup=False, embedding_warmup_on_startup=False,
+        search_index_refresh_wait_seconds=30.0, search_index_debounce_seconds=0.0,
+        dashboard_cache_seconds=0.0, facets_cache_seconds=0.0, source_count_cache_seconds=0.0,
     )
     base.update(overrides)
     return Settings(**base)

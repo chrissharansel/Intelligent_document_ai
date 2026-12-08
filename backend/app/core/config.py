@@ -120,6 +120,24 @@ class Settings(BaseSettings):
     reranker_enabled: bool = False
     reranker_model: str = "cross-encoder/ms-marco-MiniLM-L-6-v2"
 
+    # ------------------------------------------------------------------ performance
+    # Search index: built once in the background (start-up warm-up), refreshed in the background.
+    search_index_warmup_on_startup: bool = True
+    search_index_wait_seconds: float = 25.0          # first search waits at most this long, then HTTP 503
+    search_index_refresh_wait_seconds: float = 0.0   # after local ingestion: wait for the rebuild (tests use >0)
+    search_index_check_seconds: float = 300.0        # how often to look for external UVS changes (aggregates)
+    search_index_debounce_seconds: float = 5.0
+    uvs_index_fetch_batch: int = 5000
+    embedding_warmup_on_startup: bool = True
+    embedding_local_files_first: bool = True         # use the cached Hugging Face model, no network checks
+    query_embedding_cache_size: int = 512
+    dashboard_cache_seconds: float = 30.0
+    facets_cache_seconds: float = 300.0
+    source_count_cache_seconds: float = 120.0
+    document_cache_seconds: float = 300.0
+    gemini_deadline_seconds: float = 75.0            # total budget for one Gemini call including retries
+    rag_inline_followups: bool = True                # follow-up questions come back in the answer call
+
     # ------------------------------------------------------------------ RAG
     rag_top_k_chunks: int = 8
     rag_max_context_chars: int = 24000

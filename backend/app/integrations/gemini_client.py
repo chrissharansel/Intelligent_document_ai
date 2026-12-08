@@ -12,6 +12,7 @@ import random
 import time
 from dataclasses import dataclass
 
+from app.core.perf import log_timing
 from app.core.config import Settings
 from app.core.exceptions import LLMConfigurationError, LLMError, LLMRateLimitError
 
@@ -72,9 +73,19 @@ class GeminiClient:
         contents = self._contents(turns)
         delay = 1.5
         last: Exception | None = None
+        started = time.perf_counter()
+        deadline = started + float(getattr(self.settings, "gemini_deadline_seconds", 0) or 0)
+
+        def can_retry(wait: float) -> bool:
+            # Retries stop when they would overrun the overall budget for this call, so a slow
+            # Gemini cannot hold a request for max_retries x timeout seconds.
+            return deadline <= started or time.perf_counter() + wait < deadline
+
         for attempt in range(1, self.settings.gemini_max_retries + 1):
             try:
+                t_call = time.perf_counter()
                 resp = client.models.generate_content(model=self.model, contents=contents, config=config)
+                log_timing("gemini.generate", time.perf_counter() - t_call, attempt=attempt, model=self.model)
                 text = getattr(resp, "text", None)
                 if not text:
                     reason = None
@@ -95,8 +106,8 @@ class GeminiClient:
                     raise LLMConfigurationError(f"Gemini model '{self.model}' is not available. "
                                                 f"Set GEMINI_MODEL to a supported model.") from exc
                 if code == 429 or (code and code >= 500):
-                    if attempt < self.settings.gemini_max_retries:
-                        wait = delay * (1 + random.random() * 0.3)
+                    wait = delay * (1 + random.random() * 0.3)
+                    if attempt < self.settings.gemini_max_retries and can_retry(wait):
                         log.warning("Gemini %s (attempt %d); retrying in %.1fs", code, attempt, wait)
                         time.sleep(wait)
                         delay *= 2
@@ -109,7 +120,7 @@ class GeminiClient:
                 raise
             except Exception as exc:  # noqa: BLE001 - timeouts / network errors from httpx
                 last = exc
-                if attempt < self.settings.gemini_max_retries:
+                if attempt < self.settings.gemini_max_retries and can_retry(delay):
                     log.warning("Gemini call failed (%s); retrying", type(exc).__name__)
                     time.sleep(delay)
                     delay *= 2

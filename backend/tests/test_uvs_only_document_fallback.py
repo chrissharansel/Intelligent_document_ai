@@ -7,6 +7,12 @@ class EmptyMongoStore:
     def find(self, kind, query=None, **kwargs):
         return []
 
+    def distinct(self, kind, field, query=None):
+        return []
+
+    def aggregate(self, kind, pipeline):
+        return []
+
 
 class ExistingUVS:
     def completed_documents(self):
@@ -39,6 +45,9 @@ class ExistingUVS:
     def embedding_stamp(self, embedding_model):
         return (1, 9001, 9001)
 
+    def get_documents(self, doc_ids):
+        return {r["uvs_doc_id"]: r for r in self.completed_documents() if r["uvs_doc_id"] in set(doc_ids)}
+
     def get_chunks_for_doc(self, doc_id, page_number=None):
         return [{"chunk_id": 9001, "uvs_doc_id": doc_id, "chunk_text": "Invoice approval workflow"}]
 
@@ -58,3 +67,5 @@ def test_unmapped_existing_uvs_documents_are_not_discarded():
     assert docs[0]["uvs_doc_id"] == 731
     assert repo.get(-731)["document_name"] == "Existing-UVS-Document.pdf"
     assert repo.get_chunks(-731)[0]["chunk_id"] == 9001
+    # The fingerprint works with no Mongo mapping at all (aggregates only).
+    assert repo.index_fingerprint("test-model")[:3] == (1, 9001, 9001)

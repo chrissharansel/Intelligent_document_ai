@@ -25,8 +25,10 @@ export default function ChatPage() {
   }
 
   function openSession(sid: string, ids: number[]) {
-    api.documents({ limit: 200, status: "COMPLETED" }).then((r) => {
-      setSelected(r.items.filter((d) => ids.includes(d.document_id)));
+    // Fetch exactly the session's documents (previously: the newest 200, which could miss older ones).
+    const load = ids.length ? api.documentsByIds(ids) : Promise.resolve({ items: [] as DocumentSummary[], total: 0 });
+    load.then((r) => {
+      setSelected(r.items);
       setSessionId(sid);
       setPanelKey((k) => k + 1);
     });

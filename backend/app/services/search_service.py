@@ -18,6 +18,7 @@ from typing import Callable
 
 import numpy as np
 
+from app.core.perf import log_timing, timed
 from app.core.security import CurrentUser
 from app.repositories.document_repository import DocumentRepository
 from app.services.embedding_service import EmbeddingService
@@ -189,6 +190,7 @@ class SearchService:
     # ------------------------------------------------------------------ core
     def score_chunks(self, query: str, filters: SearchFilters | None = None, user: CurrentUser | None = None,
                      limit: int = 50) -> tuple[list[ChunkHit], QueryExpansion, IndexSnapshot]:
+        started = time.perf_counter()
         snap = self.index.get()
         exp = self.terms.expand(query, filters.document_ids if filters else None)
         if snap.size == 0:
@@ -202,9 +204,13 @@ class SearchService:
 
         # semantic: best of the raw query and the expanded query
         texts = [query] if exp.expanded_text == query else [query, exp.expanded_text]
-        qv = self.embedder.embed(texts)
+        t_embed = time.perf_counter()
+        qv = self.embedder.embed_queries(texts)
+        embed_seconds = time.perf_counter() - t_embed
+        t_sim = time.perf_counter()
         sem_all = (snap.matrix @ qv.T).max(axis=1) if snap.matrix.shape[1] == qv.shape[1] else np.zeros(snap.size)
         kw_all = snap.bm25(exp.weighted_terms)       # always computed: it also feeds candidate generation
+        similarity_seconds = time.perf_counter() - t_sim
         sem_all = np.where(mask, sem_all, -1.0)
         kw_all = np.where(mask, kw_all, 0.0)
 
@@ -256,6 +262,9 @@ class SearchService:
                                  {"semantic": round(float(sem[i]), 4), "keyword": round(float(kw[i]), 4),
                                   "acronym": round(float(acr[i]), 4), "metadata": round(float(meta[i]), 4)},
                                  list(dict.fromkeys(reasons))))
+        log_timing("search.score_chunks", time.perf_counter() - started, chunks=snap.size, candidates=len(rows),
+                   embed_ms=round(embed_seconds * 1000, 1), similarity_ms=round(similarity_seconds * 1000, 1),
+                   index="hit")
         return hits, exp, snap
 
     # ------------------------------------------------------------------ public API
@@ -274,8 +283,9 @@ class SearchService:
         docs_scored.sort(key=lambda x: -x[0])
         docs_scored = docs_scored[: top_k * 3]
 
-        chunk_rows = self.repo.get_chunks_by_ids([lst[0].chunk_id for _, _, lst in docs_scored])
-        doc_rows = self.repo.get_many([d for _, d, _ in docs_scored])
+        with timed("search.metadata_lookup", docs=len(docs_scored)):
+            chunk_rows = self.repo.get_chunks_by_ids([lst[0].chunk_id for _, _, lst in docs_scored])
+            doc_rows = self.repo.get_many([d for _, d, _ in docs_scored])
         items = []
         for score, doc_id, lst in docs_scored:
             best = lst[0]
@@ -308,6 +318,7 @@ class SearchService:
             })
             if len(results) >= top_k:
                 break
+        log_timing("search.total", time.time() - t0, results=len(results))
         return {"query": query, "interpretation": exp.to_dict(), "results": results, "total": len(results),
                 "took_ms": int((time.time() - t0) * 1000)}
 
@@ -315,8 +326,9 @@ class SearchService:
                         top_k: int = 8) -> tuple[list[dict], QueryExpansion]:
         """Chunk-level retrieval for RAG, with chunk text and document info."""
         hits, exp, _ = self.score_chunks(query, SearchFilters(document_ids=document_ids), user, limit=top_k * 4)
-        chunks = self.repo.get_chunks_by_ids([h.chunk_id for h in hits])
-        docs = self.repo.get_many({h.document_id for h in hits})
+        with timed("chat.chunk_lookup", chunks=len(hits)):
+            chunks = self.repo.get_chunks_by_ids([h.chunk_id for h in hits])
+            docs = self.repo.get_many({h.document_id for h in hits})
         items = []
         for h in hits:
             ch, doc = chunks.get(h.chunk_id), docs.get(h.document_id)
@@ -341,8 +353,8 @@ class SearchService:
                 for m in meanings:
                     if m.expansion.lower().startswith(low):
                         out.append({"text": m.expansion, "type": "full_form", "detail": acr})
-            snap = self.index.get()
-            for d in snap.docs.values():
+            snap = self.index.peek()           # never start or wait for an index build while typing
+            for d in (snap.docs.values() if snap is not None else ()):
                 if d.title_norm.startswith(" ".join(tokenize(prefix, keep_stopwords=True))):
                     out.append({"text": d.title, "type": "title", "detail": None})
         seen, uniq = set(), []

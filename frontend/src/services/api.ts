@@ -32,6 +32,38 @@ http.interceptors.response.use(
   },
 );
 
+/** Absolute URL for an /api path returned by the backend (e.g. a document's content_url). */
+export function apiUrl(path: string): string {
+  const base = (http.defaults.baseURL ?? "/api").replace(/\/$/, "");
+  return base + path.replace(/^\/api/, "");
+}
+
+/**
+ * GET with request de-duplication: identical requests already in flight share one HTTP call
+ * (several components mounting together no longer fire duplicates). `ttlMs` keeps the result
+ * briefly for slow-changing reads such as facets.
+ */
+const inflight = new Map<string, { at: number; promise: Promise<unknown> }>();
+function sharedGet<T>(url: string, params?: Record<string, unknown>, ttlMs = 0): Promise<T> {
+  const key = `${url}?${JSON.stringify(params ?? {})}`;
+  const hit = inflight.get(key);
+  if (hit && (hit.at === 0 || Date.now() - hit.at < ttlMs)) return hit.promise as Promise<T>;
+  const entry = { at: 0, promise: Promise.resolve() as Promise<unknown> };
+  entry.promise = http.get<T>(url, { params }).then((r) => {
+    if (ttlMs > 0) entry.at = Date.now(); else inflight.delete(key);
+    return r.data;
+  }).catch((e) => { inflight.delete(key); throw e; });
+  inflight.set(key, entry);
+  return entry.promise as Promise<T>;
+}
+
+/** True when the backend says the search index is still loading (HTTP 503 + Retry-After). */
+export function isWarmingUp(e: unknown): boolean {
+  return axios.isAxiosError(e) && e.response?.status === 503;
+}
+
+const sleep = (ms: number) => new Promise((res) => setTimeout(res, ms));
+
 export function errorMessage(e: unknown): string {
   if (axios.isAxiosError(e)) {
     const d = e.response?.data as { detail?: unknown } | undefined;
@@ -66,11 +98,33 @@ export const api = {
     http.get<Record<string, unknown>>(`/health/${part}`, { params: live ? { live: true } : {} }).then((r) => r.data),
 
   // dashboard
-  dashboard: () => http.get<DashboardStats>("/dashboard/statistics").then((r) => r.data),
+  dashboard: () => sharedGet<DashboardStats>("/dashboard/statistics"),
+  // Independent dashboard sections: each renders as soon as its own (cheap) query returns.
+  dashboardSummary: () => sharedGet<Pick<DashboardStats, "total_documents" | "indexed_documents" | "failed_documents" |
+    "pending_documents" | "skipped_documents" | "total_chunks" | "total_embeddings" | "source_error" |
+    "ingestion_status" | "current_job">>("/dashboard/summary"),
+  dashboardActivity: () =>
+    sharedGet<Pick<DashboardStats, "search_activity" | "total_searches">>("/dashboard/activity"),
+  dashboardRecent: () => sharedGet<Pick<DashboardStats, "recent_documents">>("/dashboard/recent-documents"),
+  dashboardTypes: () => sharedGet<Pick<DashboardStats, "document_types">>("/dashboard/document-types"),
+  searchIndexStatus: () => sharedGet<{ ready: boolean; building: boolean; chunks?: number;
+    progress?: { rows?: number; phase?: string; elapsed_seconds?: number } }>("/health/search-index"),
 
   // search
-  search: (query: string, filters: SearchFilters, top_k?: number) =>
-    http.post<SearchResponse>("/search", { query, top_k, ...filters }).then((r) => r.data),
+  /** Retries while the search index is still warming up after a restart (HTTP 503), up to ~2 minutes. */
+  search: async (query: string, filters: SearchFilters, top_k?: number,
+    onWarming?: (message: string) => void): Promise<SearchResponse> => {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return (await http.post<SearchResponse>("/search", { query, top_k, ...filters })).data;
+      } catch (e) {
+        if (!isWarmingUp(e) || attempt >= 12) throw e;
+        onWarming?.(errorMessage(e));
+        const after = Number((e as AxiosError).response?.headers?.["retry-after"]) || 10;
+        await sleep(Math.min(after, 15) * 1000);
+      }
+    }
+  },
   suggestions: (q: string) =>
     http.get<{ text: string; type: string; detail?: string | null }[]>("/search/suggestions", { params: { q } })
       .then((r) => r.data),
@@ -81,8 +135,12 @@ export const api = {
   // documents
   documents: (params: Record<string, string | number | undefined>) =>
     http.get<{ items: DocumentSummary[]; total: number }>("/documents", { params }).then((r) => r.data),
-  facets: () => http.get<Record<string, string[]>>("/documents/facets").then((r) => r.data),
-  document: (id: number) => http.get<DocumentDetails>(`/documents/${id}`).then((r) => r.data),
+  /** Specific documents by ID in one request (no listing scan). */
+  documentsByIds: (ids: number[]) =>
+    http.get<{ items: DocumentSummary[]; total: number }>("/documents", { params: { ids },
+      paramsSerializer: { indexes: null } }).then((r) => r.data),
+  facets: () => sharedGet<Record<string, string[]>>("/documents/facets", undefined, 120_000),
+  document: (id: number) => sharedGet<DocumentDetails>(`/documents/${id}`),
   preview: (id: number) => http.get<Preview>(`/documents/${id}/preview`).then((r) => r.data),
   page: (id: number, page: number) =>
     http.get<{ chunks: { chunk_id: number; text: string; section_heading?: string }[] }>(`/documents/${id}/pages/${page}`)
@@ -145,7 +203,7 @@ export const api = {
   expand: (q: string) => http.get("/terminology/expand", { params: { q } }).then((r) => r.data),
 
   // settings
-  settings: () => http.get<Record<string, unknown>>("/settings").then((r) => r.data),
+  settings: () => sharedGet<Record<string, unknown>>("/settings"),
   setWeights: (w: Record<string, number>) => http.put("/settings/search-weights", w).then((r) => r.data),
   resetWeights: () => http.delete("/settings/search-weights").then((r) => r.data),
   users: () => http.get<{ user_id: number; username: string; full_name?: string; role: string; departments?: string;

@@ -1,7 +1,7 @@
 import { Download, Search } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useAsync } from "../../hooks/useAsync";
-import { api, errorMessage } from "../../services/api";
+import { api, apiUrl, errorMessage, tokenStore } from "../../services/api";
 import type { Preview, ViewerTarget } from "../../types";
 import { Button, ErrorBox, Spinner } from "../layout/ui";
 import { ExtractedPreview, HtmlPreview, SheetsPreview, SlidesPreview, TextPreview } from "./OfficeViewers";
@@ -13,6 +13,8 @@ export function DocumentViewer({ documentId, documentName, target, terms }: {
   const { data: preview, loading, error, reload } = useAsync<Preview>(() => api.preview(documentId), [documentId]);
   const [pdfData, setPdfData] = useState<ArrayBuffer | null>(null);
   const [pdfError, setPdfError] = useState<string | null>(null);
+  // "range": PDF.js streams the file with Range requests; "bytes": whole-file fallback.
+  const [pdfMode, setPdfMode] = useState<"range" | "bytes">("range");
   const [find, setFind] = useState("");
   const [dlError, setDlError] = useState<string | null>(null);
 
@@ -20,13 +22,15 @@ export function DocumentViewer({ documentId, documentName, target, terms }: {
     let cancelled = false;
     setPdfData(null);
     setPdfError(null);
-    if (preview?.kind === "pdf") {
+    if (preview?.kind === "pdf" && pdfMode === "bytes") {
       api.fileBytes(preview.content_url)
         .then((d) => { if (!cancelled) setPdfData(d); })
         .catch((e) => { if (!cancelled) setPdfError(errorMessage(e)); });
     }
     return () => { cancelled = true; };
-  }, [preview]);
+  }, [preview, pdfMode]);
+
+  useEffect(() => { setPdfMode("range"); }, [documentId]);
 
   const download = () => api.download(documentId, documentName).catch((e) => setDlError(errorMessage(e)));
 
@@ -35,6 +39,12 @@ export function DocumentViewer({ documentId, documentName, target, terms }: {
 
   if (preview.kind === "pdf") {
     if (pdfError) return <div className="p-6"><ErrorBox message={pdfError} /></div>;
+    if (pdfMode === "range") {
+      const token = tokenStore.get();
+      return <PdfViewer url={apiUrl(preview.content_url)} authHeader={token ? `Bearer ${token}` : null}
+        target={target} terms={terms} onDownload={() => void download()}
+        onLoadError={() => setPdfMode("bytes")} />;
+    }
     if (!pdfData) return <Spinner label="Loading PDF…" />;
     return <PdfViewer data={pdfData} target={target} terms={terms} onDownload={() => void download()} />;
   }

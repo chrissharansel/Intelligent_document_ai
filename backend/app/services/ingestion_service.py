@@ -49,7 +49,8 @@ class DocResult:
 class IngestionService:
     def __init__(self, settings: Settings, source: SourceDatabase, docs: DocumentRepository,
                  logs: IngestionLogRepository, parser: DocumentParser, chunker: ChunkingService,
-                 embedder: EmbeddingService, terminology: TerminologyService, on_change=None, uvs=None):
+                 embedder: EmbeddingService, terminology: TerminologyService, on_change=None, uvs=None,
+                 source_count_cache_seconds: float = 120.0):
         self.settings = settings
         self.source = source
         self.docs = docs
@@ -59,6 +60,8 @@ class IngestionService:
         self.embedder = embedder
         self.terms = terminology
         self.uvs = uvs
+        from app.core.perf import TTLCache
+        self._source_count = TTLCache("source-count", source_count_cache_seconds, max_entries=4)
         self.on_change = on_change or (lambda: None)
         self._queue: queue.Queue = queue.Queue()
         self._worker: threading.Thread | None = None
@@ -361,14 +364,21 @@ class IngestionService:
     def ingest_by_source_id(self, source_document_id: str, force: bool = False) -> DocResult:
         return self.ingest_document(self.source.get_document(source_document_id), force=force, incremental=False)
 
-    def status(self) -> dict:
-        counts = self.docs.status_counts()
+    def source_total(self) -> tuple[int | None, str | None]:
+        """Source document count (read-only COUNT), cached briefly: it rarely changes between polls."""
         try:
-            source_total = self.source.count_documents()
-            source_error = None
+            return self._source_count.get_or_compute("all", self.source.count_documents), None
         except Exception as exc:  # noqa: BLE001
-            source_total, source_error = None, str(exc)
-        totals = self.docs.totals()
+            return None, str(exc)
+
+    def status(self) -> dict:
+        from app.core.perf import timed
+        with timed("ingestion.status.counts"):
+            counts = self.docs.status_counts()
+        with timed("ingestion.status.source_count"):
+            source_total, source_error = self.source_total()
+        with timed("ingestion.status.totals"):
+            totals = self.docs.totals()
         indexed = counts.get("COMPLETED", 0)
         known = sum(counts.values())
         pending = max(0, (source_total or 0) - known) + counts.get("PENDING", 0)

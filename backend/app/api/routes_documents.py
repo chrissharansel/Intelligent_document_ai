@@ -1,15 +1,17 @@
 """Search and document endpoints (list, details, preview, pages, download)."""
 from __future__ import annotations
 
+import re
 import time
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 
 from app.api.deps import client_ip, get_container, get_current_user
 from app.core.container import Container
 from app.core.exceptions import NotFoundError
+from app.core.perf import timed
 from app.core.security import CurrentUser
 from app.schemas.requests import SearchRequest
 from app.services.download_service import content_disposition
@@ -78,17 +80,27 @@ def history(limit: int = Query(20, ge=1, le=100), c: Container = Depends(get_con
 def list_documents(search: str | None = Query(None, max_length=200), document_type: str | None = None,
                    department: str | None = None, category: str | None = None, status: str | None = None,
                    offset: int = Query(0, ge=0), limit: int = Query(25, ge=1, le=200), order: str = "updated",
+                   ids: list[int] | None = Query(None, max_length=200),
                    c: Container = Depends(get_container), user: CurrentUser = Depends(get_current_user)):
     allowed = None if user.is_admin or user.departments is None else user.departments
-    rows, total = c.documents.list(search=search, document_type=document_type, department=department,
-                                   category=category, status=status, allowed_departments=allowed, offset=offset,
-                                   limit=limit, order=order)
+    if ids:
+        # Optional: fetch specific documents (e.g. a chat session's documents) by ID in one call.
+        found = c.documents.get_many(ids)
+        rows = [found[i] for i in ids if i in found and user.can_access_department(found[i].get("department"))]
+        return {"items": [public_doc(r) for r in rows], "total": len(rows), "offset": 0, "limit": len(rows)}
+    with timed("documents.list", offset=offset, limit=limit):
+        rows, total = c.documents.list(search=search, document_type=document_type, department=department,
+                                       category=category, status=status, allowed_departments=allowed,
+                                       offset=offset, limit=limit, order=order)
     return {"items": [public_doc(r) for r in rows], "total": total, "offset": offset, "limit": limit}
 
 
 @router.get("/documents/facets", tags=["documents"])
 def facets(c: Container = Depends(get_container), _: CurrentUser = Depends(get_current_user)):
-    return {k: c.documents.distinct(k) for k in ("document_type", "department", "category", "file_extension")}
+    # Distinct values change only when documents are ingested: cached (facets_cache_seconds).
+    with timed("documents.facets"):
+        return c.caches.facets.get_or_compute("facets", lambda: {
+            k: c.documents.distinct(k) for k in ("document_type", "department", "category", "file_extension")})
 
 
 @router.get("/documents/{document_id}", tags=["documents"])
@@ -100,8 +112,13 @@ def get_document(document_id: int, request: Request, c: Container = Depends(get_
     out = public_doc(doc)
     out["terms"] = [{"term_id": t["term_id"], "original_term": t["original_term"], "expanded_term": t["expanded_term"],
                      "status": t["status"], "confidence": t["confidence"]} for t in terms]
-    out["sections"] = list(dict.fromkeys(ch["section_heading"] for ch in c.documents.get_chunks(document_id)
-                                         if ch.get("section_heading")))[:200]
+    # Distinct section headings only (no chunk text is read for the document header).
+    with timed("document.sections"):
+        if hasattr(c.documents, "section_headings"):
+            out["sections"] = c.documents.section_headings(document_id, 200)
+        else:
+            out["sections"] = list(dict.fromkeys(ch["section_heading"] for ch in c.documents.get_chunks(document_id)
+                                                 if ch.get("section_heading")))[:200]
     return out
 
 
@@ -133,24 +150,65 @@ def page(document_id: int, page_number: int, c: Container = Depends(get_containe
                         "section_heading": ch.get("section_heading"), "text": ch["chunk_text"]} for ch in chunks]}
 
 
+_RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
+
+
+def _parse_range(header: str | None) -> tuple[int, int | None] | None:
+    """Single byte range -> (start, end_inclusive or None). Suffix ranges return (-n, None)."""
+    if not header:
+        return None
+    m = _RANGE_RE.match(header.strip())
+    if not m or (not m.group(1) and not m.group(2)):
+        return None
+    if not m.group(1):
+        return -int(m.group(2)), None
+    start = int(m.group(1))
+    end = int(m.group(2)) if m.group(2) else None
+    if end is not None and end < start:
+        return None
+    return start, end
+
+
 @router.get("/documents/{document_id}/download", tags=["documents"])
 def download(document_id: int, request: Request, inline: bool = False, c: Container = Depends(get_container),
              user: CurrentUser = Depends(get_current_user)):
     doc = _authorized_doc(c, document_id, user)
-    stream, media, filename = c.downloads.open(doc)
-    try:
-        first = next(stream)            # surfaces "not found" / DB errors before headers are sent
-    except StopIteration:
-        first = b""
+    rng = _parse_range(request.headers.get("range"))
+    if rng and rng[0] < 0:                       # suffix range needs the size first: use the known size
+        size_known = int(doc.get("file_size") or 0)
+        rng = (max(0, size_known + rng[0]), None) if size_known else None
+    start = rng[0] if rng else 0
+    length = (rng[1] - rng[0] + 1) if rng and rng[1] is not None else None
+    total: dict = {}
+    with timed("document.download.open", ranged=bool(rng)):
+        stream, media, filename = c.downloads.open(doc, start=start, length=length,
+                                                   size_hook=lambda n: total.setdefault("size", n))
+        try:
+            first = next(stream)            # surfaces "not found" / DB errors before headers are sent
+        except StopIteration:
+            first = b""
+    size = total.get("size")
 
     def body():
         yield first
         yield from stream
 
-    c.repos.access.log(document_id, "PREVIEW" if inline else "DOWNLOAD", user.user_id, user.username,
-                       client_ip(request))
     headers = {"Content-Disposition": content_disposition(filename, inline), "Cache-Control": "private, no-store",
-               "X-Content-Type-Options": "nosniff"}
+               "X-Content-Type-Options": "nosniff", "Accept-Ranges": "bytes"}
     if doc.get("file_size"):
         headers["X-Original-Size"] = str(doc["file_size"])
+    if rng and size is not None:
+        if start >= size:
+            return Response(status_code=416, headers={"Content-Range": f"bytes */{size}"})
+        end = size - 1 if length is None else min(size - 1, start + length - 1)
+        headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+        headers["Content-Length"] = str(end - start + 1)
+        # Range requests come from the PDF viewer while reading one file: log the first one only.
+        if start == 0:
+            c.repos.access.log(document_id, "PREVIEW", user.user_id, user.username, client_ip(request))
+        return StreamingResponse(body(), status_code=206, media_type=media, headers=headers)
+    if size is not None:
+        headers["Content-Length"] = str(size)
+    c.repos.access.log(document_id, "PREVIEW" if inline else "DOWNLOAD", user.user_id, user.username,
+                       client_ip(request))
     return StreamingResponse(body(), media_type=media, headers=headers)

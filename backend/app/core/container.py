@@ -57,7 +57,7 @@ class Container:
     def documents(self):
         if self.settings.app_store_backend.lower() == "mongodb":
             from app.repositories.mongo_document_repository import MongoDocumentRepository
-            return MongoDocumentRepository(self.mongo_store, self.uvs)
+            return MongoDocumentRepository(self.mongo_store, self.uvs, self.settings.document_cache_seconds)
         from app.repositories.document_repository import DocumentRepository
         return DocumentRepository(self.vector_db, uvs=self.uvs)
 
@@ -66,10 +66,11 @@ class Container:
         if self.settings.app_store_backend.lower() == "mongodb":
             from app.repositories import mongo_misc_repositories as m
             store = self.mongo_store
+            documents = self.documents
             class R:
                 terms = m.MongoTermRepository(store)
                 logs = m.MongoIngestionLogRepository(store)
-                access = m.MongoAccessLogRepository(store)
+                access = m.MongoAccessLogRepository(store, documents)
                 chats = m.MongoChatRepository(store)
                 users = m.MongoUserRepository(store)
                 history = m.MongoSearchHistoryRepository(store)
@@ -102,7 +103,46 @@ class Container:
     @cached_property
     def search_index(self):
         from app.services.search_index import SearchIndex
-        return SearchIndex(self.documents, self.embedder.model_name)
+        s = self.settings
+        return SearchIndex(self.documents, self.embedder.model_name, check_interval=s.search_index_check_seconds,
+                           wait_seconds=s.search_index_wait_seconds,
+                           refresh_wait_seconds=s.search_index_refresh_wait_seconds,
+                           fetch_batch=s.uvs_index_fetch_batch, debounce_seconds=s.search_index_debounce_seconds)
+
+    @cached_property
+    def caches(self):
+        """Short-lived in-process caches for dashboard/facets (never for document content)."""
+        from app.core.perf import TTLCache
+        s = self.settings
+
+        class Caches:
+            dashboard = TTLCache("dashboard", s.dashboard_cache_seconds)
+            facets = TTLCache("facets", s.facets_cache_seconds)
+        return Caches
+
+    def invalidate_caches(self) -> None:
+        self.caches.dashboard.invalidate()
+        self.caches.facets.invalidate()
+
+    def on_data_changed(self) -> None:
+        """Ingestion finished a document/job: refresh caches and the index in the background."""
+        self.invalidate_caches()
+        self.search_index.invalidate()
+
+    def warm_up_background(self) -> None:
+        """Start-up warm-up that never blocks: embedding model, then the search index, in one thread."""
+        import threading
+
+        def run():
+            if self.settings.embedding_warmup_on_startup:
+                try:
+                    self.embedder.warm_up()
+                except Exception:  # noqa: BLE001
+                    log.exception("[WARMUP] Embedding model warm-up failed (it will load on first search)")
+            if self.settings.search_index_warmup_on_startup and self.uvs is not None:
+                self.search_index.warm_up()
+
+        threading.Thread(target=run, name="warm-up", daemon=True).start()
 
     @cached_property
     def reranker(self):
@@ -139,7 +179,8 @@ class Container:
         from app.services.rag_service import RagService
         s = self.settings
         return RagService(self.search, self.llm, self.documents, self.repos.chats, s.rag_top_k_chunks,
-                          s.rag_max_context_chars, s.rag_history_turns, s.rag_query_rewrite, s.rag_suggest_followups)
+                          s.rag_max_context_chars, s.rag_history_turns, s.rag_query_rewrite, s.rag_suggest_followups,
+                          s.rag_inline_followups)
 
     @cached_property
     def parser(self):
@@ -157,7 +198,8 @@ class Container:
         from app.services.ingestion_service import IngestionService
         return IngestionService(self.settings, self.source_db, self.documents, self.repos.logs, self.parser,
                                 self.chunker, self.embedder, self.terminology, uvs=self.uvs,
-                                on_change=self.search_index.invalidate)
+                                on_change=self.on_data_changed,
+                                source_count_cache_seconds=self.settings.source_count_cache_seconds)
 
     @cached_property
     def viewer(self):

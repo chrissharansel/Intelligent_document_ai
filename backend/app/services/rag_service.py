@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 
 from app.core.exceptions import LLMError, NotFoundError, PermissionDeniedError
+from app.core.perf import log_timing, timed
 from app.core.security import CurrentUser
 from app.integrations.gemini_client import ChatTurn
 from app.repositories.document_repository import DocumentRepository
@@ -63,10 +65,20 @@ def extract_citations(answer: str, sources: list[dict]) -> tuple[str, list[dict]
     return cleaned, citations
 
 
+_REFERRING = re.compile(
+    r"\b(it|its|this|that|these|those|they|them|their|he|she|above|previous|earlier|same|"
+    r"step \d+|the (first|second|last|other) one|more|else|also)\b", re.I)
+
+
+def _refers_back(question: str) -> bool:
+    """True when a question probably depends on the conversation (needs a standalone rewrite)."""
+    return len(question.split()) <= 4 or bool(_REFERRING.search(question))
+
+
 class RagService:
     def __init__(self, search: SearchService, llm: LLMService, docs: DocumentRepository, chats: ChatRepository,
                  top_k: int = 8, max_context_chars: int = 24000, history_turns: int = 6,
-                 query_rewrite: bool = True, suggest_followups: bool = True):
+                 query_rewrite: bool = True, suggest_followups: bool = True, inline_followups: bool = True):
         self.search = search
         self.llm = llm
         self.docs = docs
@@ -76,6 +88,7 @@ class RagService:
         self.history_turns = history_turns
         self.query_rewrite = query_rewrite
         self.suggest_followups = suggest_followups
+        self.inline_followups = inline_followups
 
     # ------------------------------------------------------------------ helpers
     def _check_documents(self, document_ids: list[int], user: CurrentUser) -> dict[int, dict]:
@@ -169,8 +182,12 @@ class RagService:
 
         mode = self.detect_mode(question, len(document_ids))
         retrieval_query = question
-        if history and self.query_rewrite and mode in ("answer", "explain"):
-            retrieval_query = self.llm.rewrite_query(question, history)
+        t_total = time.perf_counter()
+        # The rewrite is a full Gemini round trip: only spend it on questions that refer back
+        # to the conversation ("what about step 3?", "explain that"), not on standalone ones.
+        if history and self.query_rewrite and mode in ("answer", "explain") and _refers_back(question):
+            with timed("chat.query_rewrite"):
+                retrieval_query = self.llm.rewrite_query(question, history)
         elif history and len(question.split()) <= 6:
             last_user = next((t.text for t in reversed(history) if t.role == "user"), "")
             retrieval_query = f"{last_user} {question}"
@@ -191,6 +208,7 @@ class RagService:
             interpretation = exp.to_dict()
             pairs = [(it["chunk"], it["doc"]) for it in items]
         sources = self._fit(pairs)
+        log_timing("chat.retrieval", time.perf_counter() - t_total, mode=mode, sources=len(sources))
 
         notes = []
         if interpretation:
@@ -209,25 +227,36 @@ class RagService:
             answer, citations = NOT_FOUND, []
         else:
             try:
+                inline = self.suggest_followups and self.inline_followups
+                t_llm = time.perf_counter()
                 if mode == "summary":
                     raw = self.llm.summarize_document(list({s["document_name"] for s in sources}), sources,
-                                                      history, instruction=question)
+                                                      history, instruction=question, follow_ups=inline)
                 elif mode == "compare":
-                    raw = self.llm.compare_documents(question, sources, history)
+                    raw = self.llm.compare_documents(question, sources, history, follow_ups=inline)
                 elif mode == "explain":
-                    raw = self.llm.explain_document_content(question, sources, history)
+                    raw = self.llm.explain_document_content(question, sources, history, follow_ups=inline)
                 else:
-                    raw = self.llm.generate_answer(question, sources, history, notes)
+                    raw = self.llm.generate_answer(question, sources, history, notes, follow_ups=inline)
+                log_timing("chat.gemini_answer", time.perf_counter() - t_llm, mode=mode, sources=len(sources))
+                inline_items = None
+                if inline:
+                    raw, inline_items = self.llm.split_follow_ups(raw)
                 answer, citations = extract_citations(raw, sources)
                 if self.suggest_followups and citations:
-                    follow_ups = self.llm.generate_follow_up_questions(
-                        question, answer, list({s["document_name"] for s in sources}))
+                    if inline_items is not None:
+                        follow_ups = inline_items
+                    else:            # model ignored the inline format: fall back to the separate call
+                        with timed("chat.gemini_followups"):
+                            follow_ups = self.llm.generate_follow_up_questions(
+                                question, answer, list({s["document_name"] for s in sources}))
             except LLMError as exc:
                 log.warning("Gemini failure: %s", exc.message)
                 error = exc.message
                 answer = (f"The AI assistant is unavailable right now ({exc.message}). "
                           "The most relevant passages found in the documents are listed as sources.")
                 citations = []
+        log_timing("chat.total", time.perf_counter() - t_total, mode=mode, error=bool(error))
         grounded = bool(citations) or answer.strip().startswith(NOT_FOUND[:30])
         message_id = self.chats.add_message(session_id, "assistant", answer, citations)
         return {

@@ -1,5 +1,6 @@
 """MongoDB repositories for Copilot-owned state. All records share one collection."""
 from __future__ import annotations
+import re
 import uuid
 from datetime import datetime, timedelta
 
@@ -18,13 +19,19 @@ class MongoTermRepository(_Base):
         rows = self.store.find("term", q)
         if search:
             s=search.casefold(); rows=[r for r in rows if s in str(r.get("original_term","")).casefold() or s in str(r.get("expanded_term","")).casefold()]
-        docs = {d["document_id"]: d.get("document_name") for d in self.store.find("document")}
-        for r in rows: r["document_name"] = docs.get(r.get("document_id"))
         rows.sort(key=lambda r:(str(r.get("original_term","")).casefold(),r.get("term_id",0)))
-        return rows[offset:offset+limit], len(rows)
+        page = rows[offset:offset+limit]
+        ids = sorted({r.get("document_id") for r in page if isinstance(r.get("document_id"), int) and r.get("document_id") >= 0})
+        docs = {d["document_id"]: d.get("document_name") for d in
+                self.store.find("document", {"document_id": {"$in": ids}}, projection={"document_id": 1, "document_name": 1})} if ids else {}
+        for r in page: r["document_name"] = docs.get(r.get("document_id"))
+        return page, len(rows)
     def active_terms(self): return self.store.find("term", {"status":"APPROVED"})
     def fingerprint(self):
-        rows=self.store.find("term"); return (len(rows), max((r.get("updated_date") for r in rows if r.get("updated_date")), default=None), sum(r.get("term_id",0) for r in rows))
+        # Aggregate in MongoDB instead of loading every term into Python every few seconds.
+        r = self.store.aggregate("term", [{"$group": {"_id": None, "n": {"$sum": 1}, "latest": {"$max": "$updated_date"},
+                                                     "ids": {"$sum": "$term_id"}}}])
+        return (r[0]["n"], r[0]["latest"], r[0]["ids"]) if r else (0, None, 0)
     def get(self, term_id): return self.store.get("term",int(term_id),"term_id")
     def find(self, original, expanded, document_id):
         for r in self.store.find("term", {"document_id":document_id}):
@@ -63,18 +70,30 @@ class MongoIngestionLogRepository(_Base):
 
 
 class MongoAccessLogRepository(_Base):
+    def __init__(self, store, documents=None):
+        super().__init__(store)
+        self.documents = documents      # document repository: resolves Copilot and UVS-only (-id) documents
+
     def log(self, document_id, action, user_id, username, ip):
         self.store.insert("access_log",{"document_id":int(document_id),"action":action,"user_id":user_id,"username":username,"client_ip":ip,"accessed_at":datetime.now()})
+
     def recent_documents(self,user_id=None,limit=10):
-        q={} if user_id is None else {"user_id":user_id}
-        logs=self.store.find("access_log",q,sort=[("accessed_at",-1)])
-        latest={}
-        for x in logs: latest.setdefault(x["document_id"],x.get("accessed_at"))
-        docs={d["document_id"]:d for d in self.store.find("document",{"document_id":{"$in":list(latest)}})}
+        # Latest access per document, computed in MongoDB and capped (the old code read every access log).
+        match = {} if user_id is None else {"user_id": user_id}
+        rows = self.store.aggregate("access_log", [
+            {"$match": match}, {"$sort": {"accessed_at": -1}}, {"$limit": 2000},
+            {"$group": {"_id": "$document_id", "last": {"$first": "$accessed_at"}}},
+            {"$sort": {"last": -1}}, {"$limit": int(limit) * 2}])
+        latest = [(r["_id"], r["last"]) for r in rows]
+        if self.documents is not None:
+            docs = self.documents.get_many([d for d, _ in latest])
+        else:
+            docs = {d["document_id"]: d for d in self.store.find("document", {"document_id": {"$in": [d for d, _ in latest]}})}
         out=[]
-        for did,dt in sorted(latest.items(),key=lambda x:x[1] or datetime.min,reverse=True)[:limit]:
-            d=docs.get(did)
+        for did, dt in latest:
+            d = docs.get(did)
             if d: out.append({"document_id":did,"document_name":d.get("document_name"),"document_title":d.get("document_title"),"file_extension":d.get("file_extension"),"last_accessed":dt})
+            if len(out) >= limit: break
         return out
 
 
@@ -91,7 +110,12 @@ class MongoChatRepository(_Base):
         self.store.col.update_one({"_id":f"chat_session:{session_id}"},{"$set":{"updated_date":datetime.now()}})
         return int(mid)
     def messages(self,session_id,limit=None):
-        return self.store.find("chat_message",{"session_id":session_id},sort=[("message_id",1)],limit=limit or 0)
+        # With a limit, return the LAST `limit` messages in chronological order (the old query
+        # returned the first ones, so long conversations sent stale history to Gemini).
+        if limit:
+            rows=self.store.find("chat_message",{"session_id":session_id},sort=[("message_id",-1)],limit=int(limit))
+            return list(reversed(rows))
+        return self.store.find("chat_message",{"session_id":session_id},sort=[("message_id",1)])
     def delete_session(self,session_id):
         self.store.col.delete_many({"kind":"chat_message","session_id":session_id})
         return self.store.delete("chat_session",session_id)
@@ -116,15 +140,17 @@ class MongoSearchHistoryRepository(_Base):
         self.store.insert("search_history",{"user_id":user_id,"query_text":query[:1000],"expanded_query":(expanded or "")[:4000],"filters":filters,"result_count":count,"duration_ms":duration_ms,"created_date":datetime.now()},"search_id")
     def for_user(self,user_id,limit=20): return self.store.find("search_history",{"user_id":int(user_id)},sort=[("search_id",-1)],limit=limit)
     def popular(self,prefix=None,limit=8):
-        rows=self.store.find("search_history",{"result_count":{"$gt":0}}); counts={}
-        for r in rows:
-            q=r.get("query_text","")
-            if prefix and not q.casefold().startswith(prefix.casefold()):continue
-            counts[q]=counts.get(q,0)+1
-        return [q for q,_ in sorted(counts.items(),key=lambda x:(-x[1],x[0]))[:limit]]
+        match = {"result_count": {"$gt": 0}}
+        if prefix:
+            match["query_text"] = {"$regex": "^" + re.escape(prefix), "$options": "i"}
+        rows = self.store.aggregate("search_history", [
+            {"$match": match}, {"$group": {"_id": "$query_text", "n": {"$sum": 1}}},
+            {"$sort": {"n": -1, "_id": 1}}, {"$limit": int(limit)}])
+        return [r["_id"] for r in rows if r.get("_id")]
     def activity(self,days=14):
+        # Only the creation dates of the last `days` days are read (indexed on kind + created_date).
         since=datetime.now()-timedelta(days=days); counts={}
-        for r in self.store.find("search_history",{"created_date":{"$gte":since}}):
+        for r in self.store.col.find({"kind":"search_history","created_date":{"$gte":since}},{"created_date":1,"_id":0}):
             d=r.get("created_date"); key=d.strftime("%Y-%m-%d") if hasattr(d,"strftime") else str(d)[:10]; counts[key]=counts.get(key,0)+1
         return [{"date":(datetime.now()-timedelta(days=i)).strftime("%Y-%m-%d"),"searches":counts.get((datetime.now()-timedelta(days=i)).strftime("%Y-%m-%d"),0)} for i in range(days-1,-1,-1)]
     def total(self): return self.store.col.count_documents({"kind":"search_history"})

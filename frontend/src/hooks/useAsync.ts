@@ -28,7 +28,8 @@ export function useAsync<T>(loader: () => Promise<T>, deps: unknown[] = [], opti
 
   useEffect(() => {
     if (!options.pollMs) return;
-    const t = setInterval(() => void reload(true), options.pollMs);
+    // Skip polls while the tab is hidden: a backgrounded dashboard no longer queries every 15 s.
+    const t = setInterval(() => { if (!document.hidden) void reload(true); }, options.pollMs);
     return () => clearInterval(t);
   }, [options.pollMs, reload]);
 

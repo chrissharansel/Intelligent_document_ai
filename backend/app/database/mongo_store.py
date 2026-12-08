@@ -17,8 +17,27 @@ class MongoStateStore:
         self.collection_name = collection
         self.col = self.db[collection]
         self._owns_client = client is None
-        # One collection only. This index is inside that collection, not another table/collection.
-        self.col.create_index([("kind", 1), ("updated_date", -1)], name="kind_updated_idx")
+        # One collection only. These indexes live inside copilot_state; no other collection is created.
+        self.ensure_indexes()
+
+    def ensure_indexes(self) -> None:
+        """Indexes for the hot query shapes (all on the single copilot_state collection)."""
+        specs = [
+            ([("kind", 1), ("updated_date", -1)], "kind_updated_idx"),
+            ([("kind", 1), ("ingestion_status", 1), ("updated_date", -1)], "kind_status_updated_idx"),
+            ([("kind", 1), ("uvs_doc_id", 1)], "kind_uvs_doc_idx"),
+            ([("kind", 1), ("source_document_id", 1)], "kind_source_doc_idx"),
+            ([("kind", 1), ("user_id", 1), ("accessed_at", -1)], "kind_user_accessed_idx"),
+            ([("kind", 1), ("accessed_at", -1)], "kind_accessed_idx"),
+            ([("kind", 1), ("created_date", -1)], "kind_created_idx"),
+            ([("kind", 1), ("session_id", 1), ("message_id", 1)], "kind_session_msg_idx"),
+            ([("kind", 1), ("document_id", 1)], "kind_document_idx"),
+        ]
+        for keys, name in specs:
+            try:
+                self.col.create_index(keys, name=name)
+            except Exception:  # noqa: BLE001 - an index problem must never stop the application
+                pass
 
     def health(self):
         self.client.admin.command("ping")
@@ -72,6 +91,21 @@ class MongoStateStore:
         if query:
             q.update(query)
         return [self.clean(x) for x in self.col.find(q, **kwargs)]
+
+    def count(self, kind: str, query: dict | None = None) -> int:
+        q = {"kind": kind}
+        if query:
+            q.update(query)
+        return self.col.count_documents(q)
+
+    def aggregate(self, kind: str, pipeline: list[dict]) -> list[dict]:
+        return list(self.col.aggregate([{"$match": {"kind": kind}}] + pipeline))
+
+    def distinct(self, kind: str, field: str, query: dict | None = None) -> list:
+        q = {"kind": kind}
+        if query:
+            q.update(query)
+        return self.col.distinct(field, q)
 
     def close(self):
         if self._owns_client:

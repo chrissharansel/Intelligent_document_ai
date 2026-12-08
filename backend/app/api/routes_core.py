@@ -1,10 +1,14 @@
 """Auth, health, dashboard and settings endpoints."""
 from __future__ import annotations
 
+import contextvars
+from concurrent.futures import ThreadPoolExecutor
+
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from app.api.deps import get_container, get_current_user, require_admin
 from app.core.container import Container
+from app.core.perf import timed
 from app.core.security import CurrentUser, create_access_token, hash_password, verify_password
 from app.schemas.requests import ChangePasswordRequest, LoginRequest, SearchWeights
 
@@ -83,19 +87,86 @@ def health_gemini(live: bool = Query(False), c: Container = Depends(get_containe
 
 
 # --------------------------------------------------------------------------- dashboard
+# Dashboard data comes from cheap aggregates only (Oracle COUNT/GROUP BY on UVS_DOCUMENTS,
+# MongoDB aggregations on copilot_state). It never touches the search index or embeddings.
+# Each part is cached briefly and shared by all users with the same visibility.
+def _dash_summary(c: Container) -> dict:
+    def load():
+        ing = c.ingestion.status()
+        return {
+            "total_documents": ing["source_documents"], "indexed_documents": ing["indexed_documents"],
+            "failed_documents": ing["failed_documents"], "pending_documents": ing["pending_documents"],
+            "skipped_documents": ing["skipped_documents"], "total_chunks": ing["total_chunks"],
+            "total_embeddings": ing["total_embeddings"], "source_error": ing["source_error"],
+            "ingestion_status": ing["status_counts"], "current_job": ing["current_job"],
+        }
+    return c.caches.dashboard.get_or_compute("summary", load)
+
+
+def _dash_activity(c: Container) -> dict:
+    return c.caches.dashboard.get_or_compute("activity", lambda: {
+        "search_activity": c.repos.history.activity(14), "total_searches": c.repos.history.total()})
+
+
+def _dash_recent(c: Container, user: CurrentUser) -> dict:
+    uid = None if user.is_admin else user.user_id
+    return c.caches.dashboard.get_or_compute(("recent", uid), lambda: {
+        "recent_documents": c.repos.access.recent_documents(uid, 8)})
+
+
+def _dash_types(c: Container) -> dict:
+    return c.caches.dashboard.get_or_compute("types", lambda: {
+        "document_types": c.documents.type_distribution()})
+
+
+@router.get("/dashboard/summary", tags=["dashboard"])
+def dashboard_summary(c: Container = Depends(get_container), _: CurrentUser = Depends(get_current_user)):
+    with timed("dashboard.summary"):
+        return _dash_summary(c)
+
+
+@router.get("/dashboard/activity", tags=["dashboard"])
+def dashboard_activity(c: Container = Depends(get_container), _: CurrentUser = Depends(get_current_user)):
+    with timed("dashboard.activity"):
+        return _dash_activity(c)
+
+
+@router.get("/dashboard/recent-documents", tags=["dashboard"])
+def dashboard_recent(c: Container = Depends(get_container), user: CurrentUser = Depends(get_current_user)):
+    with timed("dashboard.recent_documents"):
+        return _dash_recent(c, user)
+
+
+@router.get("/dashboard/document-types", tags=["dashboard"])
+def dashboard_types(c: Container = Depends(get_container), _: CurrentUser = Depends(get_current_user)):
+    with timed("dashboard.document_types"):
+        return _dash_types(c)
+
+
 @router.get("/dashboard/statistics", tags=["dashboard"])
 def dashboard(c: Container = Depends(get_container), user: CurrentUser = Depends(get_current_user)):
-    ing = c.ingestion.status()
-    return {
-        "total_documents": ing["source_documents"], "indexed_documents": ing["indexed_documents"],
-        "failed_documents": ing["failed_documents"], "pending_documents": ing["pending_documents"],
-        "skipped_documents": ing["skipped_documents"], "total_chunks": ing["total_chunks"],
-        "total_embeddings": ing["total_embeddings"], "source_error": ing["source_error"],
-        "search_activity": c.repos.history.activity(14), "total_searches": c.repos.history.total(),
-        "recent_documents": c.repos.access.recent_documents(None if user.is_admin else user.user_id, 8),
-        "document_types": c.documents.type_distribution(), "ingestion_status": ing["status_counts"],
-        "current_job": ing["current_job"],
-    }
+    """Backward-compatible combined response (same keys as before); parts load in parallel."""
+    with timed("dashboard.statistics"):
+        with ThreadPoolExecutor(max_workers=4, thread_name_prefix="dash") as pool:
+            ctx = [contextvars.copy_context() for _ in range(4)]
+            parts = [
+                pool.submit(ctx[0].run, _dash_summary, c),
+                pool.submit(ctx[1].run, _dash_activity, c),
+                pool.submit(ctx[2].run, _dash_recent, c, user),
+                pool.submit(ctx[3].run, _dash_types, c),
+            ]
+            out: dict = {}
+            for f in parts:
+                out.update(f.result())
+    return out
+
+
+@router.get("/health/search-index", tags=["health"])
+def search_index_health(c: Container = Depends(get_container), _: CurrentUser = Depends(get_current_user)):
+    """Index readiness/progress. Reads state only; never triggers a build."""
+    if "search_index" not in c.__dict__:
+        return {"ready": False, "building": False, "message": "Search index not initialised yet"}
+    return c.search_index.status()
 
 
 # --------------------------------------------------------------------------- settings

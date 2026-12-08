@@ -15,10 +15,47 @@ type PdfProxy = { numPages: number; getPage: (n: number) => Promise<{ getTextCon
 
 const norm = (s: string) => s.replace(/\s+/g, " ").trim().toLowerCase();
 
-export function PdfViewer({ data, target, terms, onDownload }: {
-  data: ArrayBuffer; target: ViewerTarget | null; terms: string[]; onDownload: () => void;
+/** Thumbnail rendered only once it scrolls into view (a 300-page PDF no longer renders 300 canvases up front). */
+function LazyThumb({ n, active, highlighted, onSelect }: {
+  n: number; active: boolean; highlighted: boolean; onSelect: (n: number) => void;
 }) {
-  const file = useMemo(() => ({ data: new Uint8Array(data.slice(0)) }), [data]);
+  const ref = useRef<HTMLButtonElement>(null);
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || visible) return;
+    const io = new IntersectionObserver((entries) => {
+      if (entries.some((e) => e.isIntersecting)) { setVisible(true); io.disconnect(); }
+    }, { rootMargin: "300px" });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [visible]);
+  useEffect(() => { if (active) ref.current?.scrollIntoView({ block: "nearest" }); }, [active]);
+  return (
+    <button ref={ref} onClick={() => onSelect(n)}
+      className={`mb-2 block w-full rounded border-2 p-0.5 ${active ? "border-indigo-500" : "border-transparent hover:border-slate-300"}`}>
+      {visible
+        ? <Page pageNumber={n} width={100} renderTextLayer={false} renderAnnotationLayer={false} />
+        : <div className="h-[130px] w-[100px] bg-slate-100" />}
+      <span className={`text-xs ${highlighted ? "font-bold text-amber-600" : "text-slate-500"}`}>{n}</span>
+    </button>
+  );
+}
+
+/**
+ * `url` (preferred): PDF.js loads the file progressively with HTTP Range requests, so the
+ * first page shows after a few hundred KB instead of after the whole BLOB has downloaded.
+ * `data`: an already-downloaded file (fallback when range loading is not possible).
+ */
+export function PdfViewer({ data, url, authHeader, target, terms, onDownload, onLoadError }: {
+  data?: ArrayBuffer | null; url?: string; authHeader?: string | null; target: ViewerTarget | null; terms: string[];
+  onDownload: () => void; onLoadError?: (e: Error) => void;
+}) {
+  const file = useMemo(() => {
+    if (data) return { data: new Uint8Array(data.slice(0)) };
+    return { url: url ?? "", httpHeaders: authHeader ? { Authorization: authHeader } : undefined, withCredentials: false };
+  }, [data, url, authHeader]);
+  const options = useMemo(() => ({ rangeChunkSize: 256 * 1024, disableAutoFetch: true }), []);
   const [pdf, setPdf] = useState<PdfProxy | null>(null);
   const [numPages, setNumPages] = useState(0);
   const [page, setPage] = useState(1);
@@ -104,18 +141,16 @@ export function PdfViewer({ data, target, terms, onDownload }: {
           <Button variant="ghost" title="Download original" onClick={onDownload} icon={<Download className="h-4 w-4" />} />
         </div>
       </div>
-      <Document suspense={false} file={file} onLoadSuccess={(p) => { setPdf(p as unknown as PdfProxy); setNumPages(p.numPages); }}
+      <Document suspense={false} file={file} options={options}
+        onLoadError={(e) => onLoadError?.(e)}
+        onLoadSuccess={(p) => { setPdf(p as unknown as PdfProxy); setNumPages(p.numPages); }}
         loading={<div className="p-6 text-sm text-slate-500">Loading PDF…</div>}
         error={<div className="p-6 text-sm text-rose-600">The PDF could not be displayed. Use Download to open it.</div>}
         className="flex min-h-0 flex-1">
         {thumbs && numPages > 0 && (
           <div className="w-32 shrink-0 overflow-y-auto border-r border-slate-200 bg-white p-2">
-            {Array.from({ length: Math.min(numPages, 300) }, (_, i) => i + 1).map((n) => (
-              <button key={n} onClick={() => setPage(n)}
-                className={`mb-2 block w-full rounded border-2 p-0.5 ${n === page ? "border-indigo-500" : "border-transparent hover:border-slate-300"}`}>
-                <Page pageNumber={n} width={100} renderTextLayer={false} renderAnnotationLayer={false} />
-                <span className={`text-xs ${matches.includes(n) ? "font-bold text-amber-600" : "text-slate-500"}`}>{n}</span>
-              </button>
+            {Array.from({ length: numPages }, (_, i) => i + 1).map((n) => (
+              <LazyThumb key={n} n={n} active={n === page} highlighted={matches.includes(n)} onSelect={setPage} />
             ))}
           </div>
         )}

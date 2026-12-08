@@ -317,11 +317,17 @@ class SourceDatabase:
         sql = self._paginate(f"SELECT DISTINCT {expr} FROM {self.mapping.from_clause}{where} ORDER BY 1", 0, limit)
         return [str(r[0]) for r in self._query(sql, params) if r[0] is not None]
 
-    def stream_blob(self, source_document_id: str, chunk_size: int = 1024 * 1024) -> Iterator[bytes]:
+    def stream_blob(self, source_document_id: str, chunk_size: int = 1024 * 1024, start: int = 0,
+                    length: int | None = None, size_hook=None) -> Iterator[bytes]:
         """
         Yield the original document bytes in chunks without loading the whole BLOB
         (Oracle: LOB locator reads). The source is never modified.
+
+        `start`/`length` select a byte range (HTTP Range requests: PDF.js loads the pages it
+        shows instead of the whole file). `size_hook(total_bytes)` is called once, before
+        the first chunk, with the full BLOB size.
         """
+        start = max(0, int(start))
         blob_expr = self.mapping.columns["blob"]
         id_expr = self.mapping.columns["source_document_id"]
         where, params = self._where({"source_document_ids": [source_document_id]})
@@ -341,15 +347,23 @@ class SourceDatabase:
                         raise NotFoundError(f"Source document {source_document_id} not found")
                     lob = row[0]
                     if lob is None:
+                        if size_hook:
+                            size_hook(0)
                         return
                     if isinstance(lob, (bytes, bytearray)):
-                        for i in range(0, len(lob), chunk_size):
-                            yield bytes(lob[i:i + chunk_size])
+                        if size_hook:
+                            size_hook(len(lob))
+                        stop = len(lob) if length is None else min(len(lob), start + length)
+                        for i in range(start, stop, chunk_size):
+                            yield bytes(lob[i:min(i + chunk_size, stop)])
                         return
                     size = lob.size()
-                    offset = 1
-                    while offset <= size:
-                        data = lob.read(offset, chunk_size)
+                    if size_hook:
+                        size_hook(size)
+                    stop = size if length is None else min(size, start + length)
+                    offset = start + 1                                   # LOB offsets are 1-based
+                    while offset <= stop:
+                        data = lob.read(offset, min(chunk_size, stop - offset + 1))
                         if not data:
                             break
                         yield data
@@ -363,8 +377,11 @@ class SourceDatabase:
                 data = row[0] or b""
                 if isinstance(data, str):
                     data = data.encode("utf-8")
-                for i in range(0, len(data), chunk_size):
-                    yield bytes(data[i:i + chunk_size])
+                if size_hook:
+                    size_hook(len(data))
+                stop = len(data) if length is None else min(len(data), start + length)
+                for i in range(start, stop, chunk_size):
+                    yield bytes(data[i:min(i + chunk_size, stop)])
 
     def read_blob(self, source_document_id: str, max_bytes: int | None = None) -> bytes:
         buf = bytearray()

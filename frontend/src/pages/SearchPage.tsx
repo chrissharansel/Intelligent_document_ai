@@ -20,6 +20,7 @@ export default function SearchPage() {
   const [result, setResult] = useState<SearchResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [warming, setWarming] = useState<string | null>(null);
   const [showFilters, setShowFilters] = useState(false);
   const facets = useAsync(api.facets, []);
   const history = useAsync(api.searchHistory, []);
@@ -30,10 +31,11 @@ export default function SearchPage() {
     let cancelled = false;
     setLoading(true);
     setError(null);
-    api.search(query, filters)
+    setWarming(null);
+    api.search(query, filters, undefined, (m) => { if (!cancelled) setWarming(m); })
       .then((r) => { if (!cancelled) { setResult(r); void history.reload(true); } })
       .catch((e) => !cancelled && setError(errorMessage(e)))
-      .finally(() => !cancelled && setLoading(false));
+      .finally(() => { if (!cancelled) { setLoading(false); setWarming(null); } });
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [query, filterKey]);
@@ -102,7 +104,7 @@ export default function SearchPage() {
       )}
 
       <div className="mt-6 space-y-4">
-        {loading && <Spinner label="Searching…" />}
+        {loading && <Spinner label={warming ? "The search index is loading after a restart — retrying automatically…" : "Searching…"} />}
         {error && <ErrorBox message={error} />}
         {!loading && result && (
           <p className="text-sm text-slate-500">{result.total} result{result.total === 1 ? "" : "s"} in {result.took_ms} ms</p>
