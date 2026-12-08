@@ -1,8 +1,12 @@
 """Copilot document metadata in MongoDB; all chunks/vectors remain in existing UVS."""
 from __future__ import annotations
 from datetime import datetime
+import logging
+import time
 from types import SimpleNamespace
 from typing import Iterable
+
+log = logging.getLogger(__name__)
 
 
 class MongoDocumentRepository:
@@ -67,22 +71,44 @@ class MongoDocumentRepository:
         return self.uvs.get_chunks_for_doc(int(doc["uvs_doc_id"]), page_number)
     def get_chunks_by_ids(self, chunk_ids): return self.uvs.get_chunks_by_ids(chunk_ids)
     def index_fingerprint(self, embedding_model):
+        started = time.perf_counter()
+        log.info("[MONGO-INDEX] Calculating fingerprint: querying UVS embedding stamp")
         stamp = self.uvs.embedding_stamp(embedding_model)
+        log.info("[MONGO-INDEX] UVS embedding stamp returned: %s (%.2fs)",
+                 stamp, time.perf_counter() - started)
+        mongo_started = time.perf_counter()
+        log.info("[MONGO-INDEX] Reading completed document metadata from MongoDB")
         docs = self.store.find("document", {"ingestion_status": "COMPLETED"})
         latest = max((d.get("updated_date") for d in docs if d.get("updated_date")), default=None)
+        log.info("[MONGO-INDEX] Mongo fingerprint complete: %d docs (%.2fs; total %.2fs)",
+                 len(docs), time.perf_counter() - mongo_started, time.perf_counter() - started)
         return tuple(stamp) + (latest, len(docs))
+
     def iter_index_rows(self, embedding_model, batch_size=2000):
+        started = time.perf_counter()
+        log.info("[MONGO-INDEX] Loading UVS-to-Copilot document ID mapping from MongoDB")
         mapping = {}
-        for d in self.store.find("document", {"uvs_doc_id": {"$ne": None}, "ingestion_status": "COMPLETED"}):
+        mapped_docs = self.store.find("document", {"uvs_doc_id": {"$ne": None}, "ingestion_status": "COMPLETED"})
+        for d in mapped_docs:
             mapping.setdefault(int(d["uvs_doc_id"]), []).append(int(d["document_id"]))
+        log.info("[MONGO-INDEX] Mapping ready: %d Mongo docs across %d UVS IDs (%.2fs)",
+                 len(mapped_docs), len(mapping), time.perf_counter() - started)
+        batch_no = 0
         for part in self.uvs.iter_index_rows(embedding_model, batch_size):
+            batch_no += 1
+            expand_started = time.perf_counter()
             expanded = []
             for r in part:
                 for local_id in mapping.get(int(r.document_id), []):
                     expanded.append(SimpleNamespace(chunk_id=r.chunk_id, document_id=local_id,
                         chunk_text=r.chunk_text, page_number=r.page_number, section_heading=r.section_heading,
                         embedding_vector=r.embedding_vector))
-            if expanded: yield expanded
+            log.info("[MONGO-INDEX] Batch %d mapped %d UVS rows to %d Copilot rows in %.2fs",
+                     batch_no, len(part), len(expanded), time.perf_counter() - expand_started)
+            if expanded:
+                yield expanded
+        log.info("[MONGO-INDEX] UVS row iteration finished after %.2fs", time.perf_counter() - started)
+
     def completed_documents(self):
         fields = ("document_id", "document_name", "document_title", "document_description", "document_type",
                   "file_extension", "department", "category", "metadata", "source_modified_date", "total_pages")

@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 from contextlib import contextmanager
 from types import SimpleNamespace
 from typing import Iterable
@@ -332,16 +333,42 @@ class UniversalVectorStore:
             FROM {self.chunks} c JOIN {self.embeddings} e ON e.chunk_id=c.chunk_id
             JOIN {self.docs} d ON d.doc_id=c.doc_id
             WHERE e.model_name=:m AND d.status='COMPLETED' ORDER BY c.chunk_id"""
+        started = time.perf_counter()
+        log.info("[UVS-INDEX] Opening Oracle connection for index scan (batch_size=%d, model=%s)",
+                 batch_size, model_name)
         with self.connection() as conn, conn.cursor() as cur:
             cur.arraysize = batch_size
-            cur.execute(sql, m=model_name)
+            log.info("[UVS-INDEX] Oracle connection ready; executing chunk/vector join")
+            query_started = time.perf_counter()
+            # Fetch CLOB columns as str and BLOB columns as bytes directly.
+            # This avoids creating a LOB locator for every row and calling
+            # .read() separately, which can cause thousands of extra round trips.
+            # This is appropriate for normal-sized chunks and embedding vectors.
+            cur.execute(sql, m=model_name, fetch_lobs=False)
+            log.info(
+                "[UVS-INDEX] Query execution completed in %.2fs; "
+                "LOB direct-fetch enabled; beginning fetchmany()",
+                time.perf_counter() - query_started,
+            )
+            batch_no = 0
+            total = 0
             while True:
+                fetch_started = time.perf_counter()
                 rows = cur.fetchmany(batch_size)
+                fetch_elapsed = time.perf_counter() - fetch_started
                 if not rows:
+                    log.info("[UVS-INDEX] No more rows. Total fetched=%d in %.2fs",
+                             total, time.perf_counter() - started)
                     break
-                yield [SimpleNamespace(chunk_id=int(r[0]), document_id=int(r[1]), chunk_text=_text_value(r[2]),
-                                        page_number=r[3], section_heading=r[4],
-                                        embedding_vector=_blob_bytes(r[5])) for r in rows]
+                batch_no += 1
+                convert_started = time.perf_counter()
+                converted = [SimpleNamespace(chunk_id=int(r[0]), document_id=int(r[1]), chunk_text=_text_value(r[2]),
+                                              page_number=r[3], section_heading=r[4],
+                                              embedding_vector=_blob_bytes(r[5])) for r in rows]
+                total += len(converted)
+                log.info("[UVS-INDEX] Batch %d: fetched %d rows in %.2fs; converted text/BLOBs in %.2fs; total=%d",
+                         batch_no, len(rows), fetch_elapsed, time.perf_counter() - convert_started, total)
+                yield converted
 
     def completed_documents(self) -> list[dict]:
         with self.connection() as conn, conn.cursor() as cur:
