@@ -9,6 +9,7 @@ import hashlib
 import logging
 import re
 import threading
+import time
 
 import numpy as np
 
@@ -46,9 +47,19 @@ class EmbeddingService:
                     from sentence_transformers import SentenceTransformer
                 except ImportError as exc:
                     raise EmbeddingError("sentence-transformers is not installed") from exc
-                log.info("Loading embedding model %s on %s", self.model_name, self.device)
-                self._model = SentenceTransformer(self.model_path, device=self.device, cache_folder=self.cache_dir)
-                dim = self._model.get_sentence_embedding_dimension()
+                started = time.perf_counter()
+                log.info("[EMBEDDING] Loading local model %s on %s", self.model_path, self.device)
+                self._model = SentenceTransformer(
+                    self.model_path,
+                    device=self.device,
+                    cache_folder=self.cache_dir,
+                )
+                get_dim = getattr(self._model, "get_embedding_dimension", None)
+                if get_dim is None:
+                    get_dim = self._model.get_sentence_embedding_dimension
+                dim = get_dim()
+                log.info("[EMBEDDING] Model loaded: dimension=%s duration=%.2fs",
+                         dim, time.perf_counter() - started)
                 if dim != self.expected_dim:
                     log.warning("EMBEDDING_DIMENSION=%s but %s produces %s dims; using %s",
                                 self.expected_dim, self.model_name, dim, dim)

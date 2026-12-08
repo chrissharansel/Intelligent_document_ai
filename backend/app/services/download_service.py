@@ -34,6 +34,11 @@ class DownloadService:
 
     def open(self, doc: dict, chunk_size: int = 1024 * 1024) -> tuple[Iterator[bytes], str, str]:
         """Return (byte iterator, media type, filename). Bytes come straight from the source BLOB."""
+        if not doc.get("source_document_id"):
+            raise NotFoundError(
+                "The original file is not linked to the read-only source database. "
+                "The extracted text remains available from the UVS chunks."
+            )
         filename = doc["document_name"]
         ext = (doc.get("file_extension") or "").lower()
         if ext and not filename.lower().endswith(f".{ext}"):

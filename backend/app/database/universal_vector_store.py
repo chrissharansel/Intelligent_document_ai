@@ -51,14 +51,28 @@ def _json(value):
 
 
 def _blob_bytes(value) -> bytes:
+    """Convert an Oracle BLOB (or already-fetched bytes) without per-row LOB reads."""
     if value is None:
         return b""
+    if isinstance(value, bytes):
+        return value
+    if isinstance(value, bytearray):
+        return bytes(value)
+    if isinstance(value, memoryview):
+        return value.tobytes()
+    # Fallback for drivers/configurations that still return LOB objects.
     return value.read() if hasattr(value, "read") else bytes(value)
 
 
 def _text_value(value) -> str:
+    """Convert an Oracle CLOB (or already-fetched text) to Python text."""
     if value is None:
         return ""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return bytes(value).decode("utf-8", "replace")
+    # Fallback for drivers/configurations that still return LOB objects.
     return value.read() if hasattr(value, "read") else str(value)
 
 
@@ -214,7 +228,7 @@ class UniversalVectorStore:
         dimension = 0
         with self.connection() as conn, conn.cursor() as cur:
             cur.execute(f"SELECT chunk_id, chunk_text FROM {self.chunks} WHERE doc_id=:id ORDER BY chunk_index",
-                        id=int(doc_id))
+                        id=int(doc_id), fetch_lobs=False)
             while True:
                 rows = cur.fetchmany(batch_size)
                 if not rows:
@@ -329,61 +343,91 @@ class UniversalVectorStore:
             return tuple(cur.fetchone())
 
     def iter_index_rows(self, model_name: str, batch_size: int = 2000):
+        """
+        Stream existing UVS chunks and vectors for the in-memory search index.
+
+        fetch_lobs=False is important: python-oracledb returns CLOBs as str and
+        BLOBs as bytes instead of creating a LOB locator for every row. This
+        avoids thousands of individual .read() calls during index construction.
+        This method is read-only; it never creates, updates, or deletes UVS data.
+        """
         sql = f"""SELECT c.chunk_id, c.doc_id, c.chunk_text, c.page_number, c.section_heading, e.embedding
             FROM {self.chunks} c JOIN {self.embeddings} e ON e.chunk_id=c.chunk_id
             JOIN {self.docs} d ON d.doc_id=c.doc_id
             WHERE e.model_name=:m AND d.status='COMPLETED' ORDER BY c.chunk_id"""
-        started = time.perf_counter()
-        log.info("[UVS-INDEX] Opening Oracle connection for index scan (batch_size=%d, model=%s)",
-                 batch_size, model_name)
+
+        total_rows = 0
+        batch_number = 0
+        scan_started = time.perf_counter()
+        log.info("[UVS-INDEX] Starting read-only chunk/vector scan: model=%s batch_size=%d",
+                 model_name, batch_size)
+
         with self.connection() as conn, conn.cursor() as cur:
             cur.arraysize = batch_size
-            log.info("[UVS-INDEX] Oracle connection ready; executing chunk/vector join")
-            query_started = time.perf_counter()
-            # Fetch CLOB columns as str and BLOB columns as bytes directly.
-            # This avoids creating a LOB locator for every row and calling
-            # .read() separately, which can cause thousands of extra round trips.
-            # This is appropriate for normal-sized chunks and embedding vectors.
+            cur.prefetchrows = batch_size
+            # IMPORTANT: fetch_lobs is an execute() option, not a cursor
+            # property. Passing it here makes python-oracledb return CLOBs
+            # as str and BLOBs as bytes instead of per-row LOB locators.
+            execute_started = time.perf_counter()
+            log.info("[UVS-INDEX] Executing with fetch_lobs=False")
             cur.execute(sql, m=model_name, fetch_lobs=False)
-            log.info(
-                "[UVS-INDEX] Query execution completed in %.2fs; "
-                "LOB direct-fetch enabled; beginning fetchmany()",
-                time.perf_counter() - query_started,
-            )
-            batch_no = 0
-            total = 0
+            log.info("[UVS-INDEX] Query executed in %.2fs; fetching batches",
+                     time.perf_counter() - execute_started)
+
             while True:
                 fetch_started = time.perf_counter()
                 rows = cur.fetchmany(batch_size)
-                fetch_elapsed = time.perf_counter() - fetch_started
+                fetch_seconds = time.perf_counter() - fetch_started
                 if not rows:
-                    log.info("[UVS-INDEX] No more rows. Total fetched=%d in %.2fs",
-                             total, time.perf_counter() - started)
                     break
-                batch_no += 1
+
                 convert_started = time.perf_counter()
-                converted = [SimpleNamespace(chunk_id=int(r[0]), document_id=int(r[1]), chunk_text=_text_value(r[2]),
-                                              page_number=r[3], section_heading=r[4],
-                                              embedding_vector=_blob_bytes(r[5])) for r in rows]
-                total += len(converted)
-                log.info("[UVS-INDEX] Batch %d: fetched %d rows in %.2fs; converted text/BLOBs in %.2fs; total=%d",
-                         batch_no, len(rows), fetch_elapsed, time.perf_counter() - convert_started, total)
-                yield converted
+                part = [
+                    SimpleNamespace(
+                        chunk_id=int(r[0]),
+                        document_id=int(r[1]),
+                        chunk_text=_text_value(r[2]),
+                        page_number=r[3],
+                        section_heading=r[4],
+                        embedding_vector=_blob_bytes(r[5]),
+                    )
+                    for r in rows
+                ]
+                convert_seconds = time.perf_counter() - convert_started
+                batch_number += 1
+                total_rows += len(part)
+
+                log.info(
+                    "[UVS-INDEX] Batch %d: rows=%d fetched=%.2fs converted=%.2fs total_rows=%d elapsed=%.2fs",
+                    batch_number, len(part), fetch_seconds, convert_seconds, total_rows,
+                    time.perf_counter() - scan_started
+                )
+                yield part
+
+        log.info("[UVS-INDEX] Finished scan: batches=%d rows=%d total=%.2fs",
+                 batch_number, total_rows, time.perf_counter() - scan_started)
 
     def completed_documents(self) -> list[dict]:
         with self.connection() as conn, conn.cursor() as cur:
-            cur.execute(f"""SELECT doc_id, file_name, file_type, file_path, file_size, mime_type,
+            cur.execute(f"""SELECT doc_id, source_key, file_name, file_type, file_path, file_size, mime_type,
                 chunk_count, embedding_model, embedding_dim, metadata, processed_date
-                FROM {self.docs} WHERE status='COMPLETED'""")
+                FROM {self.docs} WHERE status='COMPLETED'""", fetch_lobs=False)
             rows = cur.fetchall()
         out = []
         for r in rows:
-            meta = _json(r[9])
-            out.append({"uvs_doc_id": int(r[0]), "document_name": r[1], "document_title": meta.get("document_title") or r[1],
-                        "document_description": meta.get("document_description"), "document_type": meta.get("document_type") or r[2],
-                        "file_extension": r[2], "department": meta.get("department"), "category": meta.get("category"),
-                        "metadata": meta, "source_modified_date": meta.get("source_modified_date") or r[10],
-                        "total_chunks": int(r[6] or 0), "file_path": r[3], "file_size": r[4], "mime_type": r[5]})
+            meta = _json(r[10])
+            out.append({"uvs_doc_id": int(r[0]), "source_key": r[1],
+                        "source_document_id": meta.get("source_document_id") or r[1],
+                        "document_name": r[2], "document_title": meta.get("document_title") or r[2],
+                        "document_description": meta.get("document_description"),
+                        "document_type": meta.get("document_type") or r[3],
+                        "file_extension": r[3], "department": meta.get("department"), "category": meta.get("category"),
+                        "metadata": meta, "source_modified_date": meta.get("source_modified_date") or r[11],
+                        "total_chunks": int(r[7] or 0), "embedding_model": r[8],
+                        "embedding_dimension": int(r[9] or 0), "file_path": r[4],
+                        "file_size": r[5], "mime_type": r[6], "ingestion_status": "COMPLETED",
+                        "processing_status": "COMPLETED", "total_pages": meta.get("total_pages"),
+                        "ocr_used": meta.get("ocr_used")})
         return out
 
     def get_chunks_for_doc(self, uvs_doc_id: int, page_number: int | None = None) -> list[dict]:
@@ -395,7 +439,7 @@ class UniversalVectorStore:
             params["pg"] = int(page_number)
         sql += " ORDER BY chunk_index"
         with self.connection() as conn, conn.cursor() as cur:
-            cur.execute(sql, params)
+            cur.execute(sql, params, fetch_lobs=False)
             return [{"chunk_id": int(r[0]), "uvs_doc_id": int(r[1]), "chunk_index": int(r[2]),
                      "chunk_text": _text_value(r[3]), "page_number": r[4], "slide_number": r[5], "sheet_name": r[6],
                      "section_heading": r[7], "metadata": _json(r[8])} for r in cur.fetchall()]
@@ -410,7 +454,7 @@ class UniversalVectorStore:
             sql = f"""SELECT chunk_id, doc_id, chunk_index, chunk_text, page_number, slide_number,
                 sheet_name, section_heading, metadata FROM {self.chunks} WHERE chunk_id IN ({placeholders})"""
             with self.connection() as conn, conn.cursor() as cur:
-                cur.execute(sql, binds)
+                cur.execute(sql, binds, fetch_lobs=False)
                 for r in cur.fetchall():
                     out[int(r[0])] = {"chunk_id": int(r[0]), "uvs_doc_id": int(r[1]), "chunk_index": int(r[2]),
                         "chunk_text": _text_value(r[3]), "page_number": r[4], "slide_number": r[5], "sheet_name": r[6],

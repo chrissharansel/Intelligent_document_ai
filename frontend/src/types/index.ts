@@ -10,7 +10,7 @@ export interface User {
 
 export interface DocumentSummary {
   document_id: number;
-  source_document_id: string;
+  source_document_id: string | null;
   document_name: string;
   document_title?: string | null;
   document_description?: string | null;
@@ -36,6 +36,7 @@ export interface DocumentSummary {
   error_message?: string | null;
   retry_count?: number;
   metadata?: Record<string, unknown> | null;
+  uvs_only?: boolean;
 }
 
 export interface DocumentDetails extends DocumentSummary {
@@ -60,7 +61,7 @@ export interface Interpretation {
 
 export interface SearchResult {
   document_id: number;
-  source_document_id: string;
+  source_document_id: string | null;
   document_name: string;
   document_title?: string | null;
   document_description?: string | null;

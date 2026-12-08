@@ -329,3 +329,38 @@ Startup applies a non-destructive `uvs_doc_id` column migration to the Copilot
 `documents` table. The old Copilot chunk/embedding table definitions remain only for
 backward compatibility; new installations do not create those local content tables and
 the ingestion code refuses to write to them.
+
+
+## Using an existing Universal Vector Store (UVS)
+
+The Copilot reads already-created document content directly from the existing
+Oracle `UVS_DOCUMENTS`, `UVS_CHUNKS`, and `UVS_EMBEDDINGS` tables. It does not
+re-chunk or re-embed those records during search.
+
+MongoDB (`copilot_state`) remains the store for Copilot-owned application state
+such as users, chat sessions, search history, terminology, and optional
+document metadata. A MongoDB document-to-UVS mapping is not required just to
+search an existing UVS document.
+
+When a completed UVS document has no matching Copilot metadata record, the
+backend exposes it as a read-only, in-memory document with ID `-UVS_DOC_ID`.
+This negative ID is only an application reference used by search, document
+details, extracted-text preview, and document chat. It does not create a MongoDB
+record or change the Oracle UVS document ID. Existing Mongo-linked documents
+continue to use their Copilot document IDs.
+
+For UVS-only records, extracted-text preview and chat are available from the
+stored chunks. Downloading the original file or re-ingesting it is available
+only when the document also has a valid source-database reference.
+
+### Search-index performance
+
+The UVS index reader sets `cursor.fetch_lobs = False` where supported, so
+python-oracledb fetches CLOB and BLOB values as Python strings and bytes rather
+than creating a LOB locator for every row. Index-build logs report each batch,
+vector conversion, metadata load, and final matrix shape.
+
+Search uses the existing stored vectors. Only the user's query is embedded by
+the local Sentence Transformers model. The first model load may take longer
+while the model is initialized or downloaded into the local Hugging Face cache;
+subsequent requests reuse the loaded model.

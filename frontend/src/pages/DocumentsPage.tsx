@@ -75,8 +75,8 @@ export default function DocumentsPage() {
                         onClick={() => navigate(viewerUrl(d.document_id))} icon={<ExternalLink className="h-4 w-4" />} />
                       <Button variant="ghost" title="Chat" disabled={d.ingestion_status !== "COMPLETED"}
                         onClick={() => navigate(viewerUrl(d.document_id, { chat: true }))} icon={<MessagesSquare className="h-4 w-4" />} />
-                      <Button variant="ghost" title="Download" loading={busy === d.document_id}
-                        onClick={() => void download(d.document_id, d.document_name)} icon={<Download className="h-4 w-4" />} />
+                      {d.source_document_id && <Button variant="ghost" title="Download" loading={busy === d.document_id}
+                        onClick={() => void download(d.document_id, d.document_name)} icon={<Download className="h-4 w-4" />} />}
                       <Button variant="ghost" title="Details" onClick={() => navigate(`/documents/${d.document_id}`)}
                         icon={<Info className="h-4 w-4" />} />
                     </div>

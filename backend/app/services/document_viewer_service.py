@@ -61,7 +61,11 @@ class DocumentViewerService:
         ext = (doc.get("file_extension") or "").lower()
         base = {"document_id": doc["document_id"], "document_name": doc["document_name"], "file_extension": ext,
                 "total_pages": doc.get("total_pages")}
-        if ext == "pdf":
+        # UVS-only documents have extracted chunks but may not have an original
+        # file reference in the read-only source DB. Show the stored text instead.
+        if not doc.get("source_document_id"):
+            result = {**base, **self._from_chunks(doc)}
+        elif ext == "pdf":
             result = {**base, "kind": "pdf", "content_url": f"/api/documents/{doc['document_id']}/download?inline=true"}
         elif ext in ("docx", "doc", "pptx", "ppt", "xlsx", "xls", "csv", "txt"):
             tmp = self._to_temp(doc)

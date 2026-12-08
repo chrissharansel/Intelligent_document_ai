@@ -43,9 +43,9 @@ export default function DocumentDetailsPage() {
             onClick={() => navigate(viewerUrl(d.document_id))}>Open</Button>
           <Button icon={<MessagesSquare className="h-4 w-4" />} disabled={d.ingestion_status !== "COMPLETED"}
             onClick={() => navigate(viewerUrl(d.document_id, { chat: true }))}>Chat</Button>
-          <Button icon={<Download className="h-4 w-4" />} loading={busy === "dl"}
-            onClick={() => void run("dl", () => api.download(d.document_id, d.document_name))}>Download</Button>
-          {isAdmin && <Button icon={<RefreshCw className="h-4 w-4" />} loading={busy === "re"}
+          {d.source_document_id && <Button icon={<Download className="h-4 w-4" />} loading={busy === "dl"}
+            onClick={() => void run("dl", () => api.download(d.document_id, d.document_name))}>Download</Button>}
+          {isAdmin && !d.uvs_only && <Button icon={<RefreshCw className="h-4 w-4" />} loading={busy === "re"}
             onClick={() => void run("re", () => api.retryDocument(d.document_id))}>Re-index</Button>}
         </>} />
       {msg && <div className="mb-4"><ErrorBox message={msg} /></div>}

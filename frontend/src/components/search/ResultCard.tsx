@@ -82,7 +82,7 @@ export function ResultCard({ r, query }: { r: SearchResult; query: string }) {
               onClick={() => navigate(viewerUrl(r.document_id, { page: r.page_number, q: query, terms: r.highlight_terms }))}>Open</Button>
             <Button icon={<MessagesSquare className="h-4 w-4" />}
               onClick={() => navigate(viewerUrl(r.document_id, { page: r.page_number, chat: true }))}>Chat</Button>
-            <Button icon={<Download className="h-4 w-4" />} loading={downloading} onClick={() => void download()}>Download</Button>
+            {r.source_document_id && <Button icon={<Download className="h-4 w-4" />} loading={downloading} onClick={() => void download()}>Download</Button>}
             <Button variant="ghost" icon={<Info className="h-4 w-4" />} onClick={() => navigate(`/documents/${r.document_id}`)}>
               View Details
             </Button>

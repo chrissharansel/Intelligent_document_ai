@@ -21,7 +21,8 @@ PUBLIC_DOC_FIELDS = ("document_id", "source_document_id", "document_name", "docu
                      "document_type", "file_extension", "mime_type", "file_size", "department", "category", "version",
                      "revision", "ingestion_status", "processing_status", "total_chunks", "total_pages",
                      "embedding_model", "embedding_dimension", "ocr_used", "created_date", "updated_date",
-                     "last_ingested_date", "source_modified_date", "error_message", "retry_count", "metadata")
+                     "last_ingested_date", "source_modified_date", "error_message", "retry_count", "metadata",
+                     "uvs_only")
 
 
 def public_doc(doc: dict) -> dict:
