@@ -1,5 +1,5 @@
 import {
-  BookA, Database, FileText, LayoutDashboard, LogOut, MessagesSquare, Search, Settings, Sparkles,
+  BookA, Database, FileText, LayoutDashboard, LogOut, MessagesSquare, Search, Settings,
 } from "lucide-react";
 import { NavLink, Navigate, Outlet, useLocation } from "react-router-dom";
 import { useAuth } from "../../context/AuthContext";
@@ -11,9 +11,18 @@ const NAV = [
   { to: "/documents", label: "Documents", icon: FileText },
   { to: "/chat", label: "Document Chat", icon: MessagesSquare },
   { to: "/ingestion", label: "Ingestion Monitor", icon: Database },
-  { to: "/terminology", label: "Terminology Manager", icon: BookA },
-  { to: "/settings", label: "Settings", icon: Settings },
+  { to: "/terminology", label: "Terminology", icon: BookA },
 ];
+
+/** Typographic wordmark (brand guide section 2). */
+export function Wordmark({ onLight = false }: { onLight?: boolean }) {
+  return (
+    <span className={`wordmark ${onLight ? "on-light" : ""}`} aria-label="Doyensys — Value Innovation">
+      <span className="wordmark-name"><span>DOYENSYS</span></span>
+      <span className="wordmark-tag">Value Innovation</span>
+    </span>
+  );
+}
 
 export function RequireAuth() {
   const { user, loading } = useAuth();
@@ -27,36 +36,41 @@ function AppLayout() {
   const { user, logout } = useAuth();
   const location = useLocation();
   const fullBleed = location.pathname.startsWith("/viewer");
+  const ghostDark = "inline-flex items-center gap-1.5 rounded-full border border-white/35 px-3 py-1 text-xs font-semibold " +
+    "text-white transition-colors duration-200 hover:bg-white/10";
   return (
-    <div className="flex h-screen overflow-hidden bg-slate-50">
-      <aside className="flex w-60 shrink-0 flex-col border-r border-slate-200 bg-slate-900 text-slate-200">
-        <div className="flex items-center gap-2 px-5 py-5">
-          <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-indigo-500">
-            <Sparkles className="h-5 w-5 text-white" />
-          </div>
-          <div className="leading-tight">
-            <div className="text-sm font-semibold text-white">Document Copilot</div>
-            <div className="text-xs text-slate-400">Search · RAG · Gemini</div>
+    <div className="flex h-screen flex-col overflow-hidden bg-white">
+      {/* Top bar: dark gradient, wordmark + context chip left, global actions right (sticky). */}
+      <header className="brand-hero shrink-0">
+        <div className="flex items-center gap-4 px-8 py-3">
+          <Wordmark />
+          <span className="h-7 w-px bg-white/20" aria-hidden />
+          <span className="context-chip hidden sm:inline">Data and Cloud Services · Document Copilot</span>
+          <div className="ml-auto flex items-center gap-3">
+            <div className="hidden text-right leading-tight md:block">
+              <div className="text-[13px] font-semibold text-white">{user?.full_name || user?.username}</div>
+              <div className="text-[11px] text-on-dark-label">{user?.role === "ADMIN" ? "Administrator" : "User"}</div>
+            </div>
+            <NavLink to="/settings" className={ghostDark}><Settings className="h-3.5 w-3.5" /> Settings</NavLink>
+            <button onClick={logout} className={ghostDark}><LogOut className="h-3.5 w-3.5" /> Sign out</button>
           </div>
         </div>
-        <nav className="flex-1 space-y-0.5 px-3">
+      </header>
+
+      {/* Text tabs: active = ink + 3px red underline */}
+      <nav className="shrink-0 border-b border-line bg-white px-6" aria-label="Main">
+        <div className="flex gap-1 overflow-x-auto">
           {NAV.map(({ to, label, icon: Icon, end }) => (
             <NavLink key={to} to={to} end={end}
-              className={({ isActive }) => `flex items-center gap-3 rounded-lg px-3 py-2 text-sm transition-colors ${
-                isActive ? "bg-indigo-600 text-white" : "text-slate-300 hover:bg-slate-800 hover:text-white"}`}>
+              className={({ isActive }) => `brand-tab flex shrink-0 items-center gap-2 px-3 py-3 text-[13.5px] font-bold transition-colors duration-200 ${
+                isActive ? "active text-ink" : "text-muted hover:text-ink"}`}>
               <Icon className="h-4 w-4" /> {label}
             </NavLink>
           ))}
-        </nav>
-        <div className="border-t border-slate-800 p-4">
-          <div className="text-sm font-medium text-white">{user?.full_name || user?.username}</div>
-          <div className="text-xs text-slate-400">{user?.role === "ADMIN" ? "Administrator" : "User"}</div>
-          <button onClick={logout} className="mt-3 flex items-center gap-2 text-xs text-slate-400 hover:text-white">
-            <LogOut className="h-3.5 w-3.5" /> Sign out
-          </button>
         </div>
-      </aside>
-      <main className={`flex-1 overflow-y-auto ${fullBleed ? "" : "p-8"}`}>
+      </nav>
+
+      <main className={`flex-1 overflow-y-auto ${fullBleed ? "" : "bg-white px-8 py-8"}`}>
         <Outlet />
       </main>
     </div>

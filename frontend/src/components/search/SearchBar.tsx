@@ -61,11 +61,11 @@ export function SearchBar({ initial, onSearch, history }: {
             if (e.key === "Escape") setOpen(false);
           }}
           placeholder="Search anything across your documents..."
-          className="w-full rounded-2xl border border-slate-300 bg-white py-4 pl-12 pr-28 text-base shadow-sm
-            focus:border-indigo-500 focus:outline-none focus:ring-4 focus:ring-indigo-100"
+          className="w-full rounded-[14px] border border-slate-300 bg-white py-4 pl-12 pr-28 text-base border-line
+            focus:border-brand-red focus:outline-none focus:ring-4 focus:ring-tint-red"
         />
         <button type="submit"
-          className="absolute right-2 top-1/2 -translate-y-1/2 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700">
+          className="btn-primary-lift absolute right-2 top-1/2 -translate-y-1/2 rounded-full bg-brand-action px-5 py-2 text-sm font-bold text-white hover:bg-brand-action-hover">
           Search
         </button>
       </form>

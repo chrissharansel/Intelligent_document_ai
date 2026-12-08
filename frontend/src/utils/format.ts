@@ -44,16 +44,22 @@ export function highlightParts(text: string, terms: string[]): { text: string; h
   return out;
 }
 
+// Status pills (brand guide 3.4): colour AND label, never colour alone.
+const DONE = "bg-emerald-100 text-pos";
+const INFO = "bg-sky-100 text-sky-800";
+const NEG = "bg-rose-100 text-neg";
+const NEUTRAL = "bg-chip text-muted";
+const WARN = "bg-amber-100 text-amber-800";
 export const statusColor: Record<string, string> = {
-  COMPLETED: "bg-emerald-100 text-emerald-800",
-  PROCESSING: "bg-sky-100 text-sky-800",
-  RUNNING: "bg-sky-100 text-sky-800",
-  PENDING: "bg-amber-100 text-amber-800",
-  FAILED: "bg-rose-100 text-rose-800",
-  SKIPPED: "bg-slate-200 text-slate-700",
-  APPROVED: "bg-emerald-100 text-emerald-800",
-  SUGGESTED: "bg-amber-100 text-amber-800",
-  REJECTED: "bg-rose-100 text-rose-800",
-  CANCELLED: "bg-slate-200 text-slate-700",
-  INTERRUPTED: "bg-slate-200 text-slate-700",
+  COMPLETED: DONE,
+  APPROVED: DONE,
+  PROCESSING: INFO,
+  RUNNING: INFO,
+  PENDING: NEUTRAL,
+  SKIPPED: NEUTRAL,
+  CANCELLED: NEUTRAL,
+  INTERRUPTED: NEUTRAL,
+  SUGGESTED: WARN,
+  FAILED: NEG,
+  REJECTED: NEG,
 };

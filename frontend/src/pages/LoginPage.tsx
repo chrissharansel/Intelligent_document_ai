@@ -1,6 +1,7 @@
-import { Lock, Sparkles } from "lucide-react";
+import { Lock } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { Navigate, useLocation, useNavigate } from "react-router-dom";
+import { Wordmark } from "../components/layout/AppLayout";
 import { Button, ErrorBox } from "../components/layout/ui";
 import { useAuth } from "../context/AuthContext";
 import { errorMessage } from "../services/api";
@@ -31,29 +32,37 @@ export default function LoginPage() {
     }
   }
 
+  const input = "mb-4 w-full rounded-lg border border-line bg-paper-soft px-3 py-2 text-sm text-ink focus:bg-white";
   return (
-    <div className="flex min-h-full items-center justify-center bg-gradient-to-br from-slate-900 to-indigo-900 p-6">
-      <form onSubmit={submit} className="w-full max-w-sm rounded-2xl bg-white p-8 shadow-2xl">
-        <div className="mb-6 flex items-center gap-3">
-          <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-indigo-600">
-            <Sparkles className="h-6 w-6 text-white" />
-          </div>
-          <div>
-            <h1 className="text-lg font-semibold text-slate-900">Intelligent Document Copilot</h1>
-            <p className="text-xs text-slate-500">Sign in to search and chat with your documents</p>
-          </div>
+    <div className="brand-hero on-dark flex min-h-full flex-col">
+      <header className="flex items-center gap-4 px-8 py-4">
+        <Wordmark />
+        <span className="h-7 w-px bg-white/20" aria-hidden />
+        <span className="context-chip">Data and Cloud Services · Document Copilot</span>
+      </header>
+      <div className="grid flex-1 items-center gap-10 px-8 pb-16 lg:grid-cols-[1.35fr_.65fr] lg:px-16">
+        <div className="max-w-xl">
+          <div className="eyebrow mb-3">Intelligent Document Copilot</div>
+          <h1 className="display-title text-white">Find it. Read it. Ask it.</h1>
+          <p className="mt-4 max-w-[56ch] text-[15px] text-on-dark">
+            Search the reusable repository in plain language, open the exact page, and get answers grounded in
+            your documents, with citations.
+          </p>
         </div>
-        <label className="mb-1 block text-sm font-medium text-slate-700">Username</label>
-        <input value={username} onChange={(e) => setUsername(e.target.value)} autoFocus required
-          className="mb-4 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
-        <label className="mb-1 block text-sm font-medium text-slate-700">Password</label>
-        <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required
-          className="mb-5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
-        {error && <div className="mb-4"><ErrorBox message={error} /></div>}
-        <Button type="submit" variant="primary" loading={busy} icon={<Lock className="h-4 w-4" />} className="w-full py-2">
-          Sign in
-        </Button>
-      </form>
+        <form onSubmit={submit} className="w-full max-w-sm rounded-[14px] border border-line bg-white p-7 text-ink">
+          <div className="kicker mb-4">Sign in</div>
+          <label htmlFor="login-user" className="mb-1 block text-[11px] font-bold uppercase tracking-[.07em] text-muted">Username</label>
+          <input id="login-user" value={username} onChange={(e) => setUsername(e.target.value)} autoFocus required
+            autoComplete="username" className={input} />
+          <label htmlFor="login-pass" className="mb-1 block text-[11px] font-bold uppercase tracking-[.07em] text-muted">Password</label>
+          <input id="login-pass" type="password" value={password} onChange={(e) => setPassword(e.target.value)} required
+            autoComplete="current-password" className={`${input} mb-5`} />
+          {error && <div className="mb-4"><ErrorBox message={error} /></div>}
+          <Button type="submit" variant="primary" loading={busy} icon={<Lock className="h-4 w-4" />} className="w-full py-2.5">
+            Sign in
+          </Button>
+        </form>
+      </div>
     </div>
   );
 }
