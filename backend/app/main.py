@@ -36,10 +36,12 @@ boot_log = logging.getLogger("app.bootstrap")
 SKIP_ORACLE_CLIENT_INIT = os.getenv("IDC_SKIP_ORACLE_CLIENT_INIT") == "1"
 
 if ENV_FILE.exists():
-    load_dotenv(ENV_FILE, override=True)
-    boot_log.info("[BOOT] Loaded backend environment from %s", ENV_FILE)
-elif not SKIP_ORACLE_CLIENT_INIT:
-    raise RuntimeError(f"Backend environment file not found: {ENV_FILE}")
+    load_dotenv(ENV_FILE, override=False)
+    boot_log.info("[BOOT] Loaded local environment file: %s", ENV_FILE)
+else:
+    boot_log.info(
+        "[BOOT] No .env file found. Using environment variables provided by the host."
+    )
 
 
 def initialize_oracle_client() -> None:
