@@ -1,0 +1,28 @@
+
+# Configuration
+PyYAML>=6.0
+
+# Database
+oracledb>=2.3
+SQLAlchemy>=2.0.30
+
+# Backend dependencies used by scripts
+pydantic>=2.7
+pydantic-settings>=2.3
+PyJWT>=2.8
+
+# AI / RAG
+sentence-transformers>=3.0
+numpy>=1.26
+google-genai>=1.0
+
+# Document processing
+PyMuPDF>=1.24
+python-docx>=1.1
+python-pptx>=0.6.23
+openpyxl>=3.1
+xlrd>=2.0
+pandas>=2.2
+beautifulsoup4>=4.12
+pytesseract>=0.3.10
+Pillow>=10.0

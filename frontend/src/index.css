@@ -1,0 +1,24 @@
+@import "tailwindcss";
+@plugin "@tailwindcss/typography";
+
+html, body, #root { height: 100%; }
+body { font-family: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+
+/* generated DOCX preview */
+.doc-html h1 { font-size: 1.6rem; font-weight: 700; margin: 1.2rem 0 .6rem; }
+.doc-html h2 { font-size: 1.3rem; font-weight: 600; margin: 1.1rem 0 .5rem; }
+.doc-html h3, .doc-html h4 { font-size: 1.1rem; font-weight: 600; margin: 1rem 0 .4rem; }
+.doc-html p { margin: .5rem 0; line-height: 1.65; }
+.doc-html ul { list-style: disc; padding-left: 1.5rem; margin: .5rem 0; }
+.doc-html table { border-collapse: collapse; margin: .8rem 0; font-size: .875rem; }
+.doc-html th, .doc-html td { border: 1px solid #cbd5e1; padding: .35rem .6rem; text-align: left; vertical-align: top; }
+.doc-html th { background: #f1f5f9; font-weight: 600; }
+.doc-html .page-marker { margin: 1.5rem 0 .5rem; border-top: 1px dashed #cbd5e1; padding-top: .25rem;
+  font-size: .7rem; color: #94a3b8; text-transform: uppercase; letter-spacing: .05em; }
+.doc-html mark, .flash { background: #fde68a; border-radius: 2px; }
+.flash-block { animation: flash 2.2s ease-out; }
+@keyframes flash { 0% { background: #fde68a; } 100% { background: transparent; } }
+
+/* pdf.js text layer highlight */
+.react-pdf__Page__textContent mark { background: rgba(250, 204, 21, .55); color: transparent; border-radius: 2px; }
+.react-pdf__Page { box-shadow: 0 1px 4px rgba(15, 23, 42, .15); margin: 0 auto 16px; }

@@ -1,0 +1,59 @@
+# Built-in terminology loaded into DOCUMENT_TERMS (source = SEED) by scripts/init_db.py.
+# Administrators can edit, disable or extend these in the Terminology Manager.
+#
+# acronyms: one entry per meaning. `context` keywords disambiguate acronyms that
+#           have several meanings (e.g. AP, PO) using the other words in the query
+#           and the documents' own definitions.
+# synonyms: each group lists phrases that mean the same thing.
+
+acronyms:
+  - {term: API, expansion: Application Programming Interface, context: [rest, endpoint, integration, service, json, request, call]}
+  - {term: RAG, expansion: Retrieval Augmented Generation, context: [llm, retrieval, embedding, vector, chatbot, ai]}
+  - {term: DB, expansion: Database, context: [oracle, sql, table, schema, query, instance]}
+  - {term: ESS, expansion: Enterprise Scheduler Service, context: [job, schedule, scheduled, process, fusion, request]}
+  - {term: OCR, expansion: Optical Character Recognition, context: [scan, scanned, image, text, recognition]}
+  - {term: PO, expansion: Purchase Order, context: [supplier, vendor, purchasing, receipt, procurement, buyer, invoice]}
+  - {term: PO, expansion: Post Office, context: [mail, postal, box, address]}
+  - {term: AP, expansion: Accounts Payable, context: [invoice, supplier, payment, vendor, payables, hold]}
+  - {term: AP, expansion: Access Point, context: [wireless, wifi, network, router]}
+  - {term: AR, expansion: Accounts Receivable, context: [customer, receipt, invoice, cash, collection, receivables]}
+  - {term: GL, expansion: General Ledger, context: [journal, account, period, ledger, balance]}
+  - {term: OM, expansion: Order Management, context: [order, sales, booking, shipping, hold]}
+  - {term: WMS, expansion: Warehouse Management System, context: [warehouse, pick, lpn, putaway, shipping]}
+  - {term: INV, expansion: Inventory, context: [item, onhand, subinventory, transaction, stock]}
+  - {term: EBS, expansion: E-Business Suite, context: [oracle, r12, concurrent, responsibility]}
+  - {term: ERP, expansion: Enterprise Resource Planning, context: [system, module, finance]}
+  - {term: EDI, expansion: Electronic Data Interchange, context: [inbound, outbound, partner, 850, 810, edi]}
+  - {term: ASN, expansion: Advance Shipment Notice, context: [shipment, edi, receiving, supplier]}
+  - {term: LPN, expansion: License Plate Number, context: [warehouse, pallet, container, wms]}
+  - {term: UOM, expansion: Unit of Measure, context: [item, quantity, conversion]}
+  - {term: SQL, expansion: Structured Query Language, context: [query, select, table, database]}
+  - {term: PL/SQL, expansion: Procedural Language SQL, context: [package, procedure, function, oracle]}
+  - {term: BIP, expansion: BI Publisher, context: [report, template, rtf, data model]}
+  - {term: BI, expansion: Business Intelligence, context: [report, dashboard, analytics]}
+  - {term: KPI, expansion: Key Performance Indicator, context: [metric, dashboard, target]}
+  - {term: SLA, expansion: Service Level Agreement, context: [support, response, ticket, uptime]}
+  - {term: SOP, expansion: Standard Operating Procedure, context: [process, procedure, steps]}
+  - {term: ORDS, expansion: Oracle REST Data Services, context: [rest, api, apex, endpoint]}
+  - {term: APEX, expansion: Application Express, context: [oracle, page, application, low-code]}
+  - {term: LLM, expansion: Large Language Model, context: [ai, model, prompt, gemini]}
+  - {term: CSV, expansion: Comma Separated Values, context: [file, export, import]}
+  - {term: SSO, expansion: Single Sign-On, context: [login, authentication, identity]}
+
+synonyms:
+  - [long running, taking too much time, takes too long, taking long time, slow running, running slow, long duration, running for a long time, stuck]
+  - [scheduled job, scheduled process, concurrent request, concurrent program, batch job, background job]
+  - [monitor, track, check status, watch]
+  - [error, failure, failed, exception, issue, problem]
+  - [delete, remove, purge]
+  - [create, add, setup, set up, configure]
+  - [report, extract, output]
+  - [approval, approve, sign off]
+  - [invoice, bill]
+  - [supplier, vendor]
+  - [customer, client]
+  - [user guide, manual, documentation, handbook]
+  - [troubleshoot, debug, diagnose, resolve, fix]
+  - [performance, speed, slowness, response time]
+  - [upload, import, load]
+  - [download, export]

@@ -1,0 +1,19 @@
+# Both Oracle databases are external; configure them in backend/.env.
+services:
+  backend:
+    build: ./backend
+    env_file: ./backend/.env
+    environment:
+      - LOG_DIR=/app/logs
+    volumes:
+      - ./backend/logs:/app/logs
+      - ./backend/config:/app/config:ro
+    restart: unless-stopped
+
+  frontend:
+    build: ./frontend
+    ports:
+      - "8080:80"
+    depends_on:
+      - backend
+    restart: unless-stopped

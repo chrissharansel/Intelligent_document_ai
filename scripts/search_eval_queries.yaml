@@ -1,0 +1,13 @@
+# Example relevance judgements for scripts/evaluate_search.py.
+# These match the demo repository built by backend/tests/sample_factory.py;
+# replace them with real queries and the documents users expect to find.
+- {query: API, relevant: [api_integration_guide.pdf]}
+- {query: ESS, relevant: [ess_job_monitoring.docx]}
+- {query: RAG, relevant: [grounded_answers.pptx]}
+- {query: DB maintenance, relevant: [oracle_admin_notes.txt]}
+- {query: Find the document explaining jobs taking too much time, relevant: [ess_job_monitoring.docx]}
+- {query: optical character recognition, relevant: [ocr_engine_notes.txt]}
+- {query: forklift maintenance cost, relevant: [budget_2026.xlsx]}
+- {query: open PO for Acme, relevant: [purchase_orders.csv]}
+- {query: how do customers get refunds, relevant: [returns_policy.html]}
+- {query: Where is the SQL query for long running requests, relevant: [ess_job_monitoring.docx]}
